@@ -12,8 +12,22 @@ async function ensureLicense() {
   if (!lic?.ok) throw new Error(lic?.message || 'Chưa kích hoạt mã bản quyền — hãy mở TaxCap Suite để kích hoạt.');
 }
 
+async function ensureMstAllowed(rawMst) {
+  if (!rawMst) return;
+  const res = await chrome.runtime
+    .sendMessage({ type: 'TAXCAP_CHECK_MST', mst: rawMst, feature: 'hoso' })
+    .catch(() => ({ ok: false, message: 'Không kiểm tra được giới hạn MST.' }));
+  if (!res?.ok) {
+    throw new Error(res?.message || 'Mã số thuế này vượt quá giới hạn MST của mã kích hoạt.');
+  }
+}
+
 async function runSearch({ source, tuNgay, denNgay, maToKhai, captcha }, send) {
   await ensureLicense();
+  const sessionInfo = await GDT.getSessionInfo().catch(() => ({}));
+  if (sessionInfo?.mst) {
+    await ensureMstAllowed(sessionInfo.mst);
+  }
   stopFlag = false;
   send({ type: 'status', text: 'Đang tra cứu…' });
   const { rows, total, stopped } = await GDT.search({ source, tuNgay, denNgay, maToKhai, captcha,
@@ -39,9 +53,14 @@ async function runDownload({ ids, kinds = KINDS, rows: panelRows, search }, send
   if (search) await GDT.restoreQuery(search);
   const rows = (ids ? lastRows.filter((r) => ids.includes(r.maHoSo)) : lastRows).slice().sort((a, b) => a.page - b.page);
   // Downloads/HoSoThue/<Tên công ty>/<ThueDienTu|DVC>/<mã>_<tên file gốc>
-  const { company } = await GDT.getSessionInfo();
+  const { company, mst: sessionMst } = await GDT.getSessionInfo();
+  let verifiedMst = '';
+  if (sessionMst) {
+    await ensureMstAllowed(sessionMst);
+    verifiedMst = sessionMst;
+  }
   const companyDir = safeName(company) || 'CongTy';
-  let done = 0, synced = false;
+  let done = 0, synced = false, downloadedFiles = 0;
   for (const row of rows) {
     if (stopFlag) { send({ type: 'status', text: 'Đã dừng.' }); break; }
     const status = (kind, state, text) => send({ type: 'rowStatus', id: row.maHoSo, kind, state, text });
@@ -51,6 +70,11 @@ async function runDownload({ ids, kinds = KINDS, rows: panelRows, search }, send
       synced = true;
       const det = await GDT.fetchDetail(row);
       row.mst = det.mst;
+      if (det.mst && det.mst !== verifiedMst) {
+        // Kiểm tra MST ngay từ chi tiết hồ sơ trước khi tải bất kỳ file nào (nếu vượt maxMst thì chặn toàn job)
+        await ensureMstAllowed(det.mst);
+        verifiedMst = det.mst;
+      }
       for (const kind of kinds) {
         if (stopFlag) { status(kind, 'warn', 'Đã dừng'); continue; }
         const files = det.files.filter((f) => f.kind === kind);
@@ -68,6 +92,7 @@ async function runDownload({ ids, kinds = KINDS, rows: panelRows, search }, send
             const r = await chrome.runtime.sendMessage({ type: 'TAXCAP_DOWNLOAD_FILE', url: `data:${mime};base64,${file.content}`, filename: `${GDT.DOWNLOAD_ROOT}/${companyDir}/${GDT.folderOf(row.source)}/${name}` });
             if (r?.error) throw new Error(r.error);
             n++;
+            downloadedFiles++;
             await GDT.sleep(1200);
           }
           status(kind, n ? 'ok' : 'warn', n ? `${n} file` : 'Đã dừng');
@@ -79,10 +104,16 @@ async function runDownload({ ids, kinds = KINDS, rows: panelRows, search }, send
     } catch (e) {
       kinds.forEach((k) => status(k, 'error', e.message));
       send({ type: 'log', level: 'error', text: `${row.maGiaoDich}: ${e.message}` });
+      if (/vượt quá giới hạn MST|tối đa \d+ MST|MST_LIMIT/i.test(String(e?.message || ''))) {
+        throw e;
+      }
     }
     done++;
     send({ type: 'progress', done, total: rows.length });
     await GDT.sleep(800);
+  }
+  if (downloadedFiles > 0) {
+    chrome.runtime.sendMessage({ type: 'TAXCAP_RECORD_USAGE', feature: 'hoso', amount: 1 }).catch(() => {});
   }
   send({ type: 'done' });
 }

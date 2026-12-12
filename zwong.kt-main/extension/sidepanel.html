@@ -252,8 +252,8 @@
               style="text-transform:uppercase;"
             />
 
-            <div id="shellUrlDirectWrap">
-              <label class="field-label" for="shellApiInput">URL Google Apps Script</label>
+            <div id="shellUrlDirectWrap" class="hidden">
+              <label class="field-label" for="shellApiInput">URL Google Apps Script (chế độ Dev)</label>
               <input
                 type="text"
                 id="shellApiInput"
@@ -262,16 +262,6 @@
               />
             </div>
 
-            <details id="shellUrlDetails" class="subtle-details hidden">
-              <summary>URL Google Sheet (đã gắn sẵn — bấm để sửa nếu cần)</summary>
-              <input
-                type="text"
-                id="shellApiPresetInput"
-                placeholder="https://script.google.com/macros/s/.../exec"
-                autocomplete="off"
-              />
-            </details>
-
             <button type="button" class="primary" id="shellActivateBtn">Kích hoạt &amp; Mở khóa</button>
             <div class="status" id="shellActivateStatus"></div>
           </div>
@@ -279,7 +269,8 @@
           <div class="card">
             <div class="card-title" style="font-size:12px;">Thông tin thiết bị &amp; phạm vi sử dụng</div>
             <div class="card-sub" style="margin-bottom:4px;">
-              Mã thiết bị này: <code class="mono" id="shellDeviceId">—</code>
+              Mã thiết bị (phần cứng): <code class="mono" id="shellDeviceId">—</code>
+              <div id="shellDeviceLabel" style="margin-top:2px;font-size:11px;color:#475569;"></div>
             </div>
             <ul class="feature-list">
               <li><strong>Tab 1 — Tải HĐĐT:</strong> Tải hàng loạt Excel, XML, HTML, PDF và kiểm tra rủi ro trên hoadondientu.gdt.gov.vn.</li>

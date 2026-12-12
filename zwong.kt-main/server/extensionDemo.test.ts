@@ -37,4 +37,8 @@ test('buildDemoChromeShimScript is valid JavaScript with required handlers', () 
   assert.equal(script.includes('hddt-job'), true);
   assert.equal(script.includes('hoso-job'), true);
   assert.equal(script.includes('TAXCAP_PING'), true);
+  assert.equal(script.includes('TAXCAP_CHECK_MST'), true);
+  assert.equal(script.includes('TAXCAP_RECORD_USAGE'), true);
+  assert.equal(script.includes('hw_demo2026a1b2'), true);
+  assert.equal(script.includes('apiUrlLocked: true'), true);
 });

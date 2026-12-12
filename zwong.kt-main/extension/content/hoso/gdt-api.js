@@ -52,6 +52,60 @@
 
   // Trang tra cứu đã parse (document hiện tại hoặc bản fetch). null = chưa đăng nhập.
   let pageDoc = null;
+  let cachedSessionMst = null;
+
+  function cleanMstCandidate(raw) {
+    const cleaned = String(raw || '')
+      .trim()
+      .replace(/\s+/g, '')
+      .replace(/-ql$/i, '');
+    if (/^\d{10}-\d{3}$/.test(cleaned)) return cleaned;
+    if (/^\d{13}$/.test(cleaned)) return `${cleaned.slice(0, 10)}-${cleaned.slice(10)}`;
+    if (/^\d{10}$/.test(cleaned)) return cleaned;
+    return null;
+  }
+
+  function extractMstFromDoc(root) {
+    if (!root) return null;
+    // 1. Kiểm tra các thẻ DOM/thuộc tính/input có chứa MST trên header hoặc trang
+    const directSels = [
+      '[data-mst]',
+      '.user-header .mst',
+      '.user-header .user-name',
+      '.user-header',
+      '#mst',
+      'input[name="mst"]',
+      'input[name="maSoThue"]',
+      'input[name*="mst" i]',
+      'input[id*="mst" i]',
+    ];
+    for (const sel of directSels) {
+      const el = $(sel, root);
+      if (!el) continue;
+      const raw = el.getAttribute?.('data-mst') || el.value || text(el);
+      if (!raw) continue;
+      const m = String(raw).match(/\b(\d{10}(?:-\d{3})?(?:-ql)?)\b/i);
+      if (m) {
+        const norm = cleanMstCandidate(m[1]);
+        if (norm) return norm;
+      }
+    }
+    // 2. Quét chữ có nhãn "MST" / "Mã số thuế" trong body hoặc script cấu hình
+    const bodyText = text(root.body || root);
+    const labelMatch = bodyText.match(/(?:Mã số thuế|MST)\s*[:\-]?\s*(\d{10}(?:-\d{3})?(?:-ql)?)/i);
+    if (labelMatch) {
+      const norm = cleanMstCandidate(labelMatch[1]);
+      if (norm) return norm;
+    }
+    const htmlStr = root.documentElement?.innerHTML || '';
+    const scriptMatch = htmlStr.match(/["']?(?:mst|maSoThue|tin|taxCode)["']?\s*[:=]\s*["'](\d{10}(?:-\d{3})?(?:-ql)?)["']/i);
+    if (scriptMatch) {
+      const norm = cleanMstCandidate(scriptMatch[1]);
+      if (norm) return norm;
+    }
+    return null;
+  }
+
   async function loadSearchPage(force = false) {
     if ($(SEL.form)) return (pageDoc = document);
     if (pageDoc && !force) return pageDoc;
@@ -77,7 +131,9 @@
   async function getSessionInfo({ refresh = false } = {}) {
     const doc = await loadSearchPage(refresh).catch(() => null);
     const company = text($(SEL.companyName)) || (doc && text($(SEL.companyName, doc))) || null;
-    return { company, url: location.href, ready: !!doc, toKhai: getToKhaiOptions(doc) };
+    const mst = extractMstFromDoc(document) || extractMstFromDoc(doc) || cachedSessionMst || null;
+    if (mst) cachedSessionMst = mst;
+    return { company, mst, url: location.href, ready: !!doc, toKhai: getToKhaiOptions(doc) };
   }
 
   function getToKhaiOptions(doc) {
@@ -218,7 +274,9 @@
       if (/downloadThongBao\(/.test(fn)) return { kind: 'thongbao', id: a.dataset.id, loai, tdt };
       return null;
     }).filter((f) => f?.id);
-    return { mst: field('Mã số thuế'), tenNNT: field('Tên người nộp thuế'), files };
+    const detMst = cleanMstCandidate(field('Mã số thuế')) || extractMstFromDoc(doc);
+    if (detMst) cachedSessionMst = detMst;
+    return { mst: detMst || field('Mã số thuế'), tenNNT: field('Tên người nộp thuế'), files };
   }
 
   // Tải 1 file như nút "Tải xuống" của cổng. Trả {content (base64), fileName, fileType}.

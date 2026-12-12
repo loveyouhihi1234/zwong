@@ -1,6 +1,7 @@
 (() => {
   const LICENSE_KEY = "taxcapLicense";
   const DEVICE_ID_KEY = "taxcapDeviceId";
+  const DEVICE_LABEL_KEY = "taxcapDeviceLabel";
   const ACTIVE_TAB_KEY = "taxcapActiveMainTab";
   const VALID_TABS = ["hddt", "hoso", "captcha"];
 
@@ -10,11 +11,10 @@
   const shellKeyInput = document.getElementById("shellKeyInput");
   const shellUrlDirectWrap = document.getElementById("shellUrlDirectWrap");
   const shellApiInput = document.getElementById("shellApiInput");
-  const shellUrlDetails = document.getElementById("shellUrlDetails");
-  const shellApiPresetInput = document.getElementById("shellApiPresetInput");
   const shellActivateBtn = document.getElementById("shellActivateBtn");
   const shellActivateStatus = document.getElementById("shellActivateStatus");
   const shellDeviceId = document.getElementById("shellDeviceId");
+  const shellDeviceLabel = document.getElementById("shellDeviceLabel");
 
   const tabButtons = Array.from(document.querySelectorAll(".main-tab-btn"));
   const frames = {
@@ -26,6 +26,7 @@
   let isUnlocked = false;
   let activeTab = "hddt";
   let cachedDeviceId = "";
+  let cachedDeviceLabel = "";
 
   function hasChromeRuntime() {
     return typeof chrome !== "undefined" && Boolean(chrome.runtime?.sendMessage);
@@ -33,6 +34,10 @@
 
   function hasChromeStorage() {
     return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
+  }
+
+  function getHardcodedApiUrl() {
+    return self.TaxCapLicense.normalizeLicenseApiUrl(self.TAXCAP_DEFAULTS?.licenseApiUrl || "");
   }
 
   function generateDeviceIdString() {
@@ -43,19 +48,16 @@
     return `dev_${rawUuid.slice(0, 12)}`;
   }
 
-  async function ensureLocalDeviceId() {
-    if (cachedDeviceId) return cachedDeviceId;
+  async function ensureLocalDeviceInfo() {
+    if (cachedDeviceId) return { deviceId: cachedDeviceId, deviceLabel: cachedDeviceLabel };
     if (hasChromeStorage()) {
       try {
-        const res = await chrome.storage.local.get(DEVICE_ID_KEY);
+        const res = await chrome.storage.local.get([DEVICE_ID_KEY, DEVICE_LABEL_KEY]);
         if (res?.[DEVICE_ID_KEY]) {
           cachedDeviceId = String(res[DEVICE_ID_KEY]);
-          return cachedDeviceId;
+          cachedDeviceLabel = String(res[DEVICE_LABEL_KEY] || "");
+          return { deviceId: cachedDeviceId, deviceLabel: cachedDeviceLabel };
         }
-        const generated = generateDeviceIdString();
-        await chrome.storage.local.set({ [DEVICE_ID_KEY]: generated });
-        cachedDeviceId = generated;
-        return cachedDeviceId;
       } catch {
         // Fallback below
       }
@@ -64,21 +66,21 @@
       const saved = localStorage.getItem(DEVICE_ID_KEY);
       if (saved) {
         cachedDeviceId = saved;
-        return cachedDeviceId;
+        return { deviceId: cachedDeviceId, deviceLabel: cachedDeviceLabel };
       }
       const generated = generateDeviceIdString();
       localStorage.setItem(DEVICE_ID_KEY, generated);
       cachedDeviceId = generated;
-      return cachedDeviceId;
+      return { deviceId: cachedDeviceId, deviceLabel: cachedDeviceLabel };
     } catch {
       cachedDeviceId = generateDeviceIdString();
-      return cachedDeviceId;
+      return { deviceId: cachedDeviceId, deviceLabel: cachedDeviceLabel };
     }
   }
 
   async function readLocalLicenseDirect() {
-    const deviceId = await ensureLocalDeviceId();
-    const defaultApiUrl = self.TAXCAP_DEFAULTS?.licenseApiUrl || "";
+    const devInfo = await ensureLocalDeviceInfo();
+    const hardcodedUrl = getHardcodedApiUrl();
     let rawLic = null;
     if (hasChromeStorage()) {
       try {
@@ -88,23 +90,25 @@
         rawLic = null;
       }
     }
-    const licState = self.TaxCapLicense.normalizeLicenseState(rawLic, defaultApiUrl);
+    const licState = self.TaxCapLicense.normalizeLicenseState(rawLic, hardcodedUrl);
     const evaluation = self.TaxCapLicense.evaluateLocalLicense(licState);
     return {
       ok: true,
-      deviceId,
+      deviceId: devInfo.deviceId,
+      deviceLabel: devInfo.deviceLabel,
       license: licState,
       state: licState,
       evaluation,
-      defaultApiUrl,
+      defaultApiUrl: hardcodedUrl,
+      apiUrlLocked: Boolean(hardcodedUrl),
     };
   }
 
-  async function activateLicenseDirect(licenseKey, licenseApiUrl) {
-    const deviceId = await ensureLocalDeviceId();
-    const cleanUrl = self.TaxCapLicense.normalizeLicenseApiUrl(licenseApiUrl);
+  async function activateLicenseDirect(licenseKey, inputApiUrl) {
+    const devInfo = await ensureLocalDeviceInfo();
+    const hardcodedUrl = getHardcodedApiUrl();
+    const cleanUrl = self.TaxCapLicense.resolveEffectiveApiUrl(inputApiUrl, "", hardcodedUrl);
     const cleanKey = self.TaxCapLicense.normalizeLicenseKey(licenseKey);
-    const defaultApiUrl = self.TAXCAP_DEFAULTS?.licenseApiUrl || "";
 
     let prevRaw = null;
     if (hasChromeStorage()) {
@@ -115,15 +119,17 @@
         prevRaw = null;
       }
     }
-    const current = self.TaxCapLicense.normalizeLicenseState(prevRaw, defaultApiUrl);
+    const current = self.TaxCapLicense.normalizeLicenseState(prevRaw, hardcodedUrl);
 
     if (!self.TaxCapLicense.isValidAppsScriptUrl(cleanUrl)) {
       return {
         ok: false,
-        deviceId,
+        deviceId: devInfo.deviceId,
+        deviceLabel: devInfo.deviceLabel,
         license: current,
         evaluation: self.TaxCapLicense.evaluateLocalLicense(current),
-        defaultApiUrl,
+        defaultApiUrl: hardcodedUrl,
+        apiUrlLocked: Boolean(hardcodedUrl),
         message: "URL Google Apps Script chưa đúng định dạng https://script.google.com/macros/s/.../exec",
       };
     }
@@ -138,7 +144,8 @@
         body: JSON.stringify({
           action: "verify",
           licenseKey: cleanKey,
-          deviceId,
+          deviceId: devInfo.deviceId,
+          deviceLabel: devInfo.deviceLabel,
           delta: 0,
         }),
         signal: controller.signal,
@@ -172,7 +179,8 @@
     const nextState = self.TaxCapLicense.applyServerVerifyResult(current, serverRes, {
       licenseKey: cleanKey,
       licenseApiUrl: cleanUrl,
-      deviceId,
+      hardcodedApiUrl: hardcodedUrl,
+      deviceId: devInfo.deviceId,
       sentDelta: 0,
       nowMs: Date.now(),
     });
@@ -182,11 +190,13 @@
     const evaluation = self.TaxCapLicense.evaluateLocalLicense(nextState);
     return {
       ok: evaluation.unlocked,
-      deviceId,
+      deviceId: devInfo.deviceId,
+      deviceLabel: devInfo.deviceLabel,
       license: nextState,
       state: nextState,
       evaluation,
-      defaultApiUrl,
+      defaultApiUrl: hardcodedUrl,
+      apiUrlLocked: Boolean(hardcodedUrl),
       message: evaluation.unlocked ? "Kích hoạt thành công!" : evaluation.message || nextState.lastError,
     };
   }
@@ -243,26 +253,24 @@
   }
 
   function configureApiUrlField(savedUrl, defaultApiUrl = "") {
-    const presetUrl = defaultApiUrl || self.TAXCAP_DEFAULTS?.licenseApiUrl || "";
-    const effective = savedUrl || presetUrl;
-    if (presetUrl && effective === presetUrl) {
-      shellUrlDirectWrap.classList.add("hidden");
-      shellUrlDetails.classList.remove("hidden");
-      shellApiPresetInput.value = presetUrl;
-      shellApiInput.value = presetUrl;
+    const lockedUrl = self.TaxCapLicense.normalizeLicenseApiUrl(
+      defaultApiUrl || getHardcodedApiUrl(),
+    );
+    if (lockedUrl) {
+      // Khóa cứng URL: ẩn hoàn toàn ô nhập/sửa URL khi đã gắn sẵn trong config.js
+      shellUrlDirectWrap?.classList.add("hidden");
+      if (shellApiInput) shellApiInput.value = "";
     } else {
-      shellUrlDirectWrap.classList.remove("hidden");
-      shellUrlDetails.classList.add("hidden");
-      shellApiInput.value = effective;
-      shellApiPresetInput.value = effective;
+      // Chỉ hiện ô nhập URL ở chế độ dev (config.js không gắn sẵn URL)
+      shellUrlDirectWrap?.classList.remove("hidden");
+      if (shellApiInput) shellApiInput.value = savedUrl || "";
     }
   }
 
   function getEnteredApiUrl() {
-    if (!shellUrlDetails.classList.contains("hidden")) {
-      return shellApiPresetInput.value.trim();
-    }
-    return shellApiInput.value.trim();
+    const lockedUrl = getHardcodedApiUrl();
+    if (lockedUrl) return lockedUrl;
+    return shellApiInput ? shellApiInput.value.trim() : "";
   }
 
   function applyLicenseUi(licRes, options = {}) {
@@ -278,6 +286,13 @@
         shellDeviceId.textContent = nextDeviceId;
       } else if (!shellDeviceId.textContent || shellDeviceId.textContent === "—") {
         shellDeviceId.textContent = "—";
+      }
+    }
+    if (shellDeviceLabel) {
+      const nextLabel = licRes?.deviceLabel || cachedDeviceLabel || "";
+      if (nextLabel) {
+        cachedDeviceLabel = nextLabel;
+        shellDeviceLabel.textContent = nextLabel;
       }
     }
 
@@ -320,16 +335,23 @@
   }
 
   async function refreshLicenseStatus() {
-    const localDeviceId = await ensureLocalDeviceId();
-    if (shellDeviceId && localDeviceId) {
-      shellDeviceId.textContent = localDeviceId;
+    const localInfo = await ensureLocalDeviceInfo();
+    if (shellDeviceId && localInfo.deviceId) {
+      shellDeviceId.textContent = localInfo.deviceId;
+    }
+    if (shellDeviceLabel && localInfo.deviceLabel) {
+      shellDeviceLabel.textContent = localInfo.deviceLabel;
     }
 
     if (hasChromeRuntime()) {
       try {
         const res = await chrome.runtime.sendMessage({ type: "TAXCAP_LICENSE_STATUS" });
         if (res && typeof res === "object" && (res.license || res.state || res.deviceId)) {
-          applyLicenseUi({ ...res, deviceId: res.deviceId || localDeviceId });
+          applyLicenseUi({
+            ...res,
+            deviceId: res.deviceId || localInfo.deviceId,
+            deviceLabel: res.deviceLabel || localInfo.deviceLabel,
+          });
           return;
         }
       } catch {
@@ -353,7 +375,7 @@
     if (!licenseApiUrl) {
       shellActivateStatus.textContent = "Vui lòng nhập URL Google Apps Script.";
       shellActivateStatus.className = "status err";
-      shellApiInput.focus();
+      shellApiInput?.focus();
       return;
     }
 
@@ -409,7 +431,7 @@
     if (e.key === "Enter") handleActivate();
   });
 
-  // Đồng bộ tức thì nếu người dùng hủy kích hoạt trong tab Captcha -> Cấu hình
+  // Đồng bộ tức thì nếu người dùng đăng xuất key trong tab Captcha -> Cấu hình
   // hoặc phiên đồng bộ 15 phút phát hiện mã bị khóa/hết hạn
   if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {

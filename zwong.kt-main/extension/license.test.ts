@@ -3,18 +3,45 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 
 function loadLicenseModule() {
   const code = fs.readFileSync(path.resolve(process.cwd(), 'extension', 'license.js'), 'utf8');
-  const sandbox: Record<string, unknown> = {};
+  const sandbox: Record<string, unknown> = {
+    crypto: webcrypto,
+    TextEncoder,
+  };
   sandbox.self = sandbox;
   vm.runInNewContext(code, sandbox);
   return sandbox.TaxCapLicense as {
     LICENSE_CACHE_TTL_MS: number;
     USAGE_SYNC_BATCH_SIZE: number;
+    CLOCK_ROLLBACK_TOLERANCE_MS: number;
+    CLOCK_DRIFT_TOLERANCE_MS: number;
     getTodayDateKey: (nowMs?: number) => string;
     normalizeLicenseKey: (raw: string) => string;
     isValidAppsScriptUrl: (url: string) => boolean;
+    resolveEffectiveApiUrl: (inputUrl: string, savedUrl?: string, hardcodedDefaultUrl?: string) => string;
+    normalizeMst: (raw: string) => string;
+    normalizeMstList: (raw: unknown) => string[];
+    computeFixedStorageGb: (units: Array<{ type?: string; capacity?: number }>) => number;
+    buildHardwareProfile: (info: {
+      cpu?: { modelName?: string; archName?: string; numOfProcessors?: number };
+      memory?: { capacity?: number };
+      storage?: Array<{ type?: string; capacity?: number }>;
+      platform?: { os?: string; arch?: string };
+    }) => {
+      canonical: string;
+      label: string;
+      osLabel: string;
+      cpuShort: string;
+      threads: number;
+      ramGb: number;
+      fixedStorageGb: number;
+    };
+    computeHardwareFingerprint: (info: Record<string, unknown>) => Promise<{ deviceId: string; deviceLabel: string; canonical: string }>;
+    detectClockAnomaly: (state: unknown, nowMs?: number) => { tampered: boolean; reason: string; message: string };
+    checkMstAccess: (state: unknown, rawMst: string) => { allowed: boolean; mst: string; needsBind: boolean; reason: string; message: string };
     createEmptyLicenseState: (defaultApiUrl?: string) => Record<string, unknown>;
     evaluateLocalLicense: (
       state: unknown,
@@ -33,11 +60,17 @@ function loadLicenseModule() {
       serverData: Record<string, unknown>,
       ctx?: Record<string, unknown>,
     ) => Record<string, unknown>;
-    incrementPendingUsage: (prev: unknown, amount?: number, nowMs?: number) => Record<string, unknown>;
+    incrementPendingUsage: (
+      prev: unknown,
+      amount?: number,
+      nowMs?: number,
+      feature?: 'captcha' | 'hddt' | 'hoso',
+    ) => Record<string, unknown>;
   };
 }
 
 const VALID_URL = 'https://script.google.com/macros/s/AKfycbxTestId123/exec';
+const OTHER_URL = 'https://script.google.com/macros/s/AKfycbxOther999/exec';
 
 test('unactivated state is strictly locked until verified by server', () => {
   const lic = loadLicenseModule();
@@ -50,7 +83,108 @@ test('unactivated state is strictly locked until verified by server', () => {
   assert.equal(lic.isValidAppsScriptUrl('https://evil.example.com/exec'), false);
 });
 
-test('15-minute cache prevents unnecessary Google Sheets calls and triggers refresh after 15 mins or 10 solves', () => {
+test('hardcoded URL in config.js always overrides storage/user input', () => {
+  const lic = loadLicenseModule();
+  assert.equal(lic.resolveEffectiveApiUrl(OTHER_URL, OTHER_URL, VALID_URL), VALID_URL);
+  assert.equal(lic.resolveEffectiveApiUrl(OTHER_URL, '', ''), OTHER_URL);
+  assert.equal(lic.resolveEffectiveApiUrl('', OTHER_URL, ''), OTHER_URL);
+});
+
+test('hardware fingerprint combines CPU + RAM + OS + fixed storage GB and ignores removable USB drives', async () => {
+  const lic = loadLicenseModule();
+  const baseInfo = {
+    os: 'win',
+    cpu: { modelName: 'Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz', archName: 'x86_64', numOfProcessors: 8 },
+    memory: { capacity: 8 * 1024 * 1024 * 1024 },
+    storage: [
+      { type: 'fixed', capacity: 512 * 1000 ** 3 },
+      { type: 'removable', capacity: 64 * 1000 ** 3 },
+    ],
+  };
+  const withoutUsb = {
+    ...baseInfo,
+    storage: [{ type: 'fixed', capacity: 512 * 1000 ** 3 }],
+  };
+  const withSecondFixedDisk = {
+    ...baseInfo,
+    storage: [
+      { type: 'fixed', capacity: 512 * 1000 ** 3 },
+      { type: 'fixed', capacity: 1000 * 1000 ** 3 },
+    ],
+  };
+
+  assert.equal(lic.computeFixedStorageGb(baseInfo.storage), 512);
+  assert.equal(lic.computeFixedStorageGb(withoutUsb.storage), 512);
+  assert.equal(lic.computeFixedStorageGb(withSecondFixedDisk.storage), 1512);
+
+  const fp1 = await lic.computeHardwareFingerprint(baseInfo);
+  const fp2 = await lic.computeHardwareFingerprint(withoutUsb);
+  const fp3 = await lic.computeHardwareFingerprint(withSecondFixedDisk);
+
+  assert.match(fp1.deviceId, /^hw_[0-9a-f]{12}$/);
+  assert.equal(fp1.deviceId, fp2.deviceId, 'Plugging/unplugging USB must not change hw_ fingerprint');
+  assert.notEqual(fp1.deviceId, fp3.deviceId, 'Adding a fixed disk changes total fixed storage capacity');
+  assert.equal(fp1.deviceLabel.includes('Win'), true);
+  assert.equal(fp1.deviceLabel.includes('i5-8250U'), true);
+  assert.equal(fp1.deviceLabel.includes('8GB'), true);
+  assert.equal(fp1.deviceLabel.includes('512GB'), true);
+});
+
+test('MST normalization and maxMst / mstList rules handle -ql, 13-digit branches, and non-locking MST_LIMIT', () => {
+  const lic = loadLicenseModule();
+  assert.equal(lic.normalizeMst(' 0101234567 -ql '), '0101234567');
+  assert.equal(lic.normalizeMst('0101234567-001-QL'), '0101234567-001');
+  assert.equal(lic.normalizeMst('0101234567001'), '0101234567-001');
+  assert.equal(lic.normalizeMst('abc'), '');
+
+  const t0 = Date.UTC(2026, 10, 14, 2, 0, 0);
+  const today = lic.getTodayDateKey(t0);
+
+  let state = lic.applyServerVerifyResult(
+    lic.createEmptyLicenseState(VALID_URL),
+    {
+      ok: true,
+      userName: 'Công ty Minh Anh',
+      status: 'ACTIVE',
+      expiresAt: '2026-12-31',
+      maxDevices: 2,
+      deviceCount: 1,
+      maxMst: 2,
+      mstList: ['0101234567', '0101234567-001'],
+      dailyLimit: 0,
+      usedToday: 0,
+      usedDate: today,
+      totalSolved: 0,
+      serverNowMs: t0,
+    },
+    { licenseKey: 'TC-MST-0001', licenseApiUrl: VALID_URL, nowMs: t0 },
+  );
+
+  assert.equal(lic.checkMstAccess(state, '0101234567-ql').allowed, true);
+  assert.equal(lic.checkMstAccess(state, '0101234567-001').allowed, true);
+  const blocked = lic.checkMstAccess(state, '0309999999');
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.reason, 'MST_LIMIT');
+  assert.equal(blocked.message.includes('0101234567'), true);
+
+  // Server returning MST_LIMIT must NOT lock the overall license key (Tab 3 Captcha still works!)
+  state = lic.applyServerVerifyResult(
+    state,
+    {
+      ok: false,
+      reason: 'MST_LIMIT',
+      maxMst: 2,
+      mstList: ['0101234567', '0101234567-001'],
+      serverNowMs: t0 + 10_000,
+      message: 'Đã đạt giới hạn 2 MST.',
+    },
+    { licenseKey: 'TC-MST-0001', licenseApiUrl: VALID_URL, nowMs: t0 + 10_000 },
+  );
+  const ev = lic.evaluateLocalLicense(state, t0 + 11_000);
+  assert.equal(ev.unlocked, true, 'MST_LIMIT must not lock the extension key');
+});
+
+test('15-minute cache, 3-tab usage counters, and batch sync clear sent deltas accurately', () => {
   const lic = loadLicenseModule();
   const t0 = Date.UTC(2026, 10, 14, 2, 0, 0); // 09:00 VN
   const today = lic.getTodayDateKey(t0);
@@ -69,6 +203,10 @@ test('15-minute cache prevents unnecessary Google Sheets calls and triggers refr
       usedToday: 5,
       usedDate: today,
       totalSolved: 100,
+      captchaCount: 90,
+      hddtCount: 6,
+      hosoCount: 4,
+      serverNowMs: t0,
     },
     { licenseKey: 'TC-MINH-1111', licenseApiUrl: VALID_URL, nowMs: t0, sentDelta: 0 },
   );
@@ -80,22 +218,21 @@ test('15-minute cache prevents unnecessary Google Sheets calls and triggers refr
   assert.equal(at5Min.effectiveUsedToday, 5);
   assert.equal(at5Min.remainingToday, 45);
 
-  // After 15 minutes -> still unlocked locally, needsRefresh = true
-  const at15Min = lic.evaluateLocalLicense(state, t0 + lic.LICENSE_CACHE_TTL_MS + 100);
-  assert.equal(at15Min.unlocked, true);
-  assert.equal(at15Min.needsRefresh, true);
+  // Increment 3 tabs separately (7 captcha + 2 hddt + 1 hoso = 10 -> triggers batch sync)
+  state = lic.incrementPendingUsage(state, 7, t0 + 60_000, 'captcha');
+  state = lic.incrementPendingUsage(state, 2, t0 + 61_000, 'hddt');
+  state = lic.incrementPendingUsage(state, 1, t0 + 62_000, 'hoso');
+  assert.equal(state.pendingCaptchaDelta, 7);
+  assert.equal(state.pendingHddtDelta, 2);
+  assert.equal(state.pendingHosoDelta, 1);
 
-  // Increment 10 pending solves within 15 minutes -> triggers batch sync
-  for (let i = 0; i < lic.USAGE_SYNC_BATCH_SIZE; i++) {
-    state = lic.incrementPendingUsage(state, 1, t0 + 60_000);
-  }
-  const afterBatch = lic.evaluateLocalLicense(state, t0 + 60_000);
+  const afterBatch = lic.evaluateLocalLicense(state, t0 + 63_000);
   assert.equal(afterBatch.unlocked, true);
   assert.equal(afterBatch.needsRefresh, true);
   assert.equal(afterBatch.effectiveUsedToday, 15);
   assert.equal(afterBatch.remainingToday, 35);
 
-  // Sync succeeds -> clears sentDelta
+  // Sync succeeds -> clears sent per-tab deltas
   state = lic.applyServerVerifyResult(
     state,
     {
@@ -109,11 +246,79 @@ test('15-minute cache prevents unnecessary Google Sheets calls and triggers refr
       usedToday: 15,
       usedDate: today,
       totalSolved: 110,
+      captchaCount: 97,
+      hddtCount: 8,
+      hosoCount: 5,
+      serverNowMs: t0 + 65_000,
     },
-    { licenseKey: 'TC-MINH-1111', licenseApiUrl: VALID_URL, nowMs: t0 + 65_000, sentDelta: 10 },
+    {
+      licenseKey: 'TC-MINH-1111',
+      licenseApiUrl: VALID_URL,
+      nowMs: t0 + 65_000,
+      sentDelta: 10,
+      sentCaptchaDelta: 7,
+      sentHddtDelta: 2,
+      sentHosoDelta: 1,
+    },
   );
   assert.equal(state.pendingUsageDelta, 0);
+  assert.equal(state.pendingCaptchaDelta, 0);
+  assert.equal(state.pendingHddtDelta, 0);
+  assert.equal(state.pendingHosoDelta, 0);
   assert.equal(lic.evaluateLocalLicense(state, t0 + 66_000).needsRefresh, false);
+});
+
+test('anti-clock-tampering detects >5m rollback and >1h server drift and invalidates local cache', () => {
+  const lic = loadLicenseModule();
+  const t0 = Date.UTC(2026, 10, 14, 2, 0, 0);
+  const today = lic.getTodayDateKey(t0);
+
+  const state = lic.applyServerVerifyResult(
+    lic.createEmptyLicenseState(VALID_URL),
+    {
+      ok: true,
+      userName: 'Clock Guard User',
+      status: 'ACTIVE',
+      expiresAt: '2026-12-31',
+      maxDevices: 2,
+      deviceCount: 1,
+      dailyLimit: 0,
+      usedToday: 0,
+      usedDate: today,
+      totalSolved: 0,
+      serverNowMs: t0,
+    },
+    { licenseKey: 'TC-CLK-1111', licenseApiUrl: VALID_URL, nowMs: t0 },
+  );
+
+  // User rolls back system clock by 10 minutes
+  const rollbackEval = lic.evaluateLocalLicense(state, t0 - 10 * 60 * 1000);
+  assert.equal(rollbackEval.unlocked, false);
+  assert.equal(rollbackEval.reason, 'CLOCK_TAMPER');
+  assert.equal(rollbackEval.needsRefresh, true);
+
+  // Server time differs from client clock by 2 hours
+  const drifted = lic.applyServerVerifyResult(
+    lic.createEmptyLicenseState(VALID_URL),
+    {
+      ok: true,
+      userName: 'Drifted User',
+      status: 'ACTIVE',
+      expiresAt: '2026-12-31',
+      maxDevices: 2,
+      deviceCount: 1,
+      dailyLimit: 0,
+      usedToday: 0,
+      usedDate: today,
+      totalSolved: 0,
+      serverNowMs: t0 + 2 * 60 * 60 * 1000,
+    },
+    { licenseKey: 'TC-DRF-2222', licenseApiUrl: VALID_URL, nowMs: t0 },
+  );
+  const driftEval = lic.evaluateLocalLicense(drifted, t0 + 1000);
+  assert.equal(driftEval.unlocked, false);
+  assert.equal(driftEval.reason, 'CLOCK_TAMPER');
+  assert.equal(driftEval.needsRefresh, true);
 });
 
 test('server rejection (LOCKED / EXPIRED / DEVICE_LIMIT) immediately locks extension, while transient network blip uses short grace', () => {
@@ -134,6 +339,7 @@ test('server rejection (LOCKED / EXPIRED / DEVICE_LIMIT) immediately locks exten
       usedToday: 0,
       usedDate: today,
       totalSolved: 0,
+      serverNowMs: t0,
     },
     { licenseKey: 'TC-AAA-1111', licenseApiUrl: VALID_URL, nowMs: t0 },
   );
@@ -149,7 +355,7 @@ test('server rejection (LOCKED / EXPIRED / DEVICE_LIMIT) immediately locks exten
   // Explicit LOCKED response immediately locks extension
   state = lic.applyServerVerifyResult(
     state,
-    { ok: false, reason: 'LOCKED', message: 'Tài khoản đã bị Admin khóa.' },
+    { ok: false, reason: 'LOCKED', serverNowMs: t0 + 20 * 60 * 1000, message: 'Tài khoản đã bị Admin khóa.' },
     { licenseKey: 'TC-AAA-1111', licenseApiUrl: VALID_URL, nowMs: t0 + 20 * 60 * 1000 },
   );
   const lockedEval = lic.evaluateLocalLicense(state, t0 + 20 * 60 * 1000);
@@ -175,11 +381,12 @@ test('dailyLimit blocks solving once reached locally and resets on next VN calen
       usedToday: 2,
       usedDate: day1Key,
       totalSolved: 2,
+      serverNowMs: day1,
     },
     { licenseKey: 'TC-LIM-9999', licenseApiUrl: VALID_URL, nowMs: day1 },
   );
 
-  state = lic.incrementPendingUsage(state, 1, day1 + 1000);
+  state = lic.incrementPendingUsage(state, 1, day1 + 1000, 'captcha');
   const capped = lic.evaluateLocalLicense(state, day1 + 2000);
   assert.equal(capped.unlocked, false);
   assert.equal(capped.reason, 'DAILY_LIMIT');

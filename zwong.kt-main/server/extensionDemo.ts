@@ -3,6 +3,8 @@ import path from 'node:path';
 export const DEMO_SHIM_URL = '/extension-demo/demo-chrome-shim.js';
 export const DEMO_LICENSE_KEY = 'DEMO-TAXCAP-2026';
 export const DEMO_API_URL = 'https://script.google.com/macros/s/demo-taxcap-sheet/exec';
+export const DEMO_DEVICE_ID = 'hw_demo2026a1b2';
+export const DEMO_DEVICE_LABEL = 'Win · i5-1240P (16T) · 16GB · 512GB SSD/HDD';
 
 /**
  * Resolves a request relative path safely inside extensionDir, preventing directory traversal.
@@ -43,6 +45,8 @@ export function buildDemoChromeShimScript(): string {
 
   const DEMO_KEY = ${JSON.stringify(DEMO_LICENSE_KEY)};
   const DEMO_URL = ${JSON.stringify(DEMO_API_URL)};
+  const DEMO_DEVICE_ID = ${JSON.stringify(DEMO_DEVICE_ID)};
+  const DEMO_DEVICE_LABEL = ${JSON.stringify(DEMO_DEVICE_LABEL)};
   const SETTINGS_KEY = "taxcapSettings";
   const STATS_KEY = "taxcapStats";
   const LICENSE_KEY = "taxcapLicense";
@@ -53,21 +57,41 @@ export function buildDemoChromeShimScript(): string {
     return new Date().toISOString().slice(0, 10);
   }
 
+  function normalizeDemoMst(raw) {
+    let clean = String(raw || "").trim().toUpperCase().replace(/\\s+/g, "").replace(/-QL$/i, "").replace(/[^0-9-]/g, "");
+    if (/^\\d{13}$/.test(clean)) return clean.slice(0, 10) + "-" + clean.slice(10);
+    if (/^\\d{10}(-\\d{3})?$/.test(clean)) return clean;
+    return "";
+  }
+
   function createUnlockedLicense(key = DEMO_KEY, apiUrl = DEMO_URL) {
+    const now = Date.now();
     return {
       licenseKey: key,
       licenseApiUrl: apiUrl,
-      deviceId: "dev_demo2026tax",
+      deviceId: DEMO_DEVICE_ID,
+      deviceLabel: DEMO_DEVICE_LABEL,
       userName: "CÔNG TY TNHH KẾ TOÁN MINH ANH",
       status: "ACTIVE",
       expiresAt: "2027-12-31",
       maxDevices: 3,
       deviceCount: 1,
+      maxMst: 3,
+      mstList: ["0101234567"],
       dailyLimit: 500,
-      serverUsedToday: 14,
+      serverUsedToday: 19,
       pendingUsageDelta: 0,
+      captchaCount: 14,
+      hddtCount: 3,
+      hosoCount: 2,
+      pendingCaptchaDelta: 0,
+      pendingHddtDelta: 0,
+      pendingHosoDelta: 0,
       usageDate: todayIso(),
-      lastVerifiedAt: Date.now(),
+      lastVerifiedAt: now,
+      lastServerNowMs: now,
+      lastSeenMs: now,
+      serverClockOffsetMs: 0,
       lastVerifyOk: true,
       lastError: "",
     };
@@ -77,17 +101,29 @@ export function buildDemoChromeShimScript(): string {
     return {
       licenseKey: "",
       licenseApiUrl: apiUrl,
-      deviceId: "dev_demo2026tax",
+      deviceId: DEMO_DEVICE_ID,
+      deviceLabel: DEMO_DEVICE_LABEL,
       userName: "",
       status: "",
       expiresAt: "",
       maxDevices: 1,
       deviceCount: 0,
+      maxMst: 0,
+      mstList: [],
       dailyLimit: 0,
       serverUsedToday: 0,
       pendingUsageDelta: 0,
+      captchaCount: 0,
+      hddtCount: 0,
+      hosoCount: 0,
+      pendingCaptchaDelta: 0,
+      pendingHddtDelta: 0,
+      pendingHosoDelta: 0,
       usageDate: todayIso(),
       lastVerifiedAt: 0,
+      lastServerNowMs: 0,
+      lastSeenMs: Date.now(),
+      serverClockOffsetMs: 0,
       lastVerifyOk: false,
       lastError,
     };
@@ -211,7 +247,7 @@ export function buildDemoChromeShimScript(): string {
     const initialTab = params.get("tab") || "hddt";
 
     const store = {
-      [DEVICE_ID_KEY]: "dev_demo2026tax",
+      [DEVICE_ID_KEY]: DEMO_DEVICE_ID,
       [SETTINGS_KEY]: createDefaultSettings(),
       [STATS_KEY]: { date: todayIso(), solved: 14, failed: 0 },
       [ACTIVE_TAB_KEY]: ["hddt", "hoso", "captcha"].includes(initialTab) ? initialTab : "hddt",
@@ -261,17 +297,36 @@ export function buildDemoChromeShimScript(): string {
       emitStorageChanges(changes);
     }
 
+    function recordDemoTabUsage(feature, amount = 1) {
+      const lic = store[LICENSE_KEY];
+      if (!lic || !lic.lastVerifyOk) return;
+      const n = Math.max(1, Number(amount) || 1);
+      const next = {
+        ...lic,
+        pendingUsageDelta: (Number(lic.pendingUsageDelta) || 0) + n,
+        pendingCaptchaDelta: (Number(lic.pendingCaptchaDelta) || 0) + (feature === "captcha" ? n : 0),
+        pendingHddtDelta: (Number(lic.pendingHddtDelta) || 0) + (feature === "hddt" ? n : 0),
+        pendingHosoDelta: (Number(lic.pendingHosoDelta) || 0) + (feature === "hoso" ? n : 0),
+      };
+      setStorageValues({ [LICENSE_KEY]: next });
+    }
+
     function bumpDemoStat(ok) {
       const cur = store[STATS_KEY] && store[STATS_KEY].date === todayIso()
         ? { ...store[STATS_KEY] }
         : { date: todayIso(), solved: 0, failed: 0 };
       if (ok) cur.solved += 1;
       else cur.failed += 1;
+      const updates = { [STATS_KEY]: cur };
       const lic = store[LICENSE_KEY];
       if (ok && lic && lic.lastVerifyOk) {
-        store[LICENSE_KEY] = { ...lic, pendingUsageDelta: (Number(lic.pendingUsageDelta) || 0) + 1 };
+        updates[LICENSE_KEY] = {
+          ...lic,
+          pendingUsageDelta: (Number(lic.pendingUsageDelta) || 0) + 1,
+          pendingCaptchaDelta: (Number(lic.pendingCaptchaDelta) || 0) + 1,
+        };
       }
-      setStorageValues({ [STATS_KEY]: cur });
+      setStorageValues(updates);
     }
 
     // Quản lý tiến trình mô phỏng cho Tab 1 (HĐĐT) và Tab 2 (Hồ sơ)
@@ -359,8 +414,8 @@ export function buildDemoChromeShimScript(): string {
                 .filter(([k, v]) => k !== "lines" && v)
                 .map(([k]) => k.toUpperCase());
 
-              emit({ type: "status", text: "Đang kết nối phiên MST 0101234567 (Chế độ Demo)…" });
-              emit({ type: "log", text: "Đã xác thực phiên mẫu: 0101234567 – CÔNG TY TNHH KẾ TOÁN MINH ANH" });
+              emit({ type: "status", text: "Đang xác thực bản quyền & MST 0101234567 (Chế độ Demo)…" });
+              emit({ type: "log", text: "Đã xác thực phiên mẫu: 0101234567 – CÔNG TY TNHH KẾ TOÁN MINH ANH (MST hợp lệ)" });
 
               scheduleJob("hddt", 220, () => {
                 if (!activeJobs.hddt.running) return;
@@ -391,6 +446,7 @@ export function buildDemoChromeShimScript(): string {
               scheduleJob("hddt", 380 + (total + 1) * 170, () => {
                 if (!activeJobs.hddt.running) return;
                 activeJobs.hddt.running = false;
+                recordDemoTabUsage("hddt", 1);
                 emit({ type: "log", text: "Hoàn tất mô phỏng 10 hóa đơn (Chế độ Demo không ghi tệp xuống ổ đĩa).", level: "ok" });
                 emit({
                   type: "done",
@@ -417,7 +473,7 @@ export function buildDemoChromeShimScript(): string {
               activeJobs.hoso.stopped = false;
               const srcName = msg.source === "tdt" ? "Thuế điện tử" : "Dịch vụ công Thuế";
               emit({ type: "status", text: "Đang tra cứu trên " + srcName + " (Chế độ Demo)…" });
-              emit({ type: "log", text: "Đang nạp danh sách tờ khai từ " + srcName + " (" + msg.tuNgay + " – " + msg.denNgay + ")…", level: "warn" });
+              emit({ type: "log", text: "Đang nạp danh sách tờ khai cho MST 0101234567 từ " + srcName + " (" + msg.tuNgay + " – " + msg.denNgay + ")…", level: "warn" });
 
               scheduleJob("hoso", 450, () => {
                 if (!activeJobs.hoso.running) return;
@@ -460,6 +516,7 @@ export function buildDemoChromeShimScript(): string {
               scheduleJob("hoso", tasks.length * 240 + 340, () => {
                 if (!activeJobs.hoso.running) return;
                 activeJobs.hoso.running = false;
+                recordDemoTabUsage("hoso", 1);
                 emit({ type: "log", text: "Hoàn tất mô phỏng tải " + tasks.length + " tệp (Chế độ Demo không lưu file rác ra máy).", level: "ok" });
                 emit({ type: "done" });
                 emit({ type: "idle" });
@@ -476,6 +533,7 @@ export function buildDemoChromeShimScript(): string {
       setStorageValues,
       notifyHostState,
       bumpDemoStat,
+      recordDemoTabUsage,
       setLocked: (locked) => {
         const nextLic = locked
           ? createLockedLicense(DEMO_URL, "")
@@ -496,15 +554,17 @@ export function buildDemoChromeShimScript(): string {
           return {
             ok: true,
             deviceId: store[DEVICE_ID_KEY],
+            deviceLabel: DEMO_DEVICE_LABEL,
             license: lic,
             state: lic,
             evaluation: evaluateLicense(lic),
             defaultApiUrl: DEMO_URL,
+            apiUrlLocked: true,
           };
         }
         if (msg.type === "TAXCAP_LICENSE_ACTIVATE" || msg.type === "TAXCAP_ACTIVATE_LICENSE") {
           const key = String(msg.licenseKey || "").trim().toUpperCase();
-          const apiUrl = String(msg.licenseApiUrl || DEMO_URL).trim();
+          const apiUrl = DEMO_URL;
           if (!key || key === "LOCKED" || key === "INVALID") {
             const lockedLic = createLockedLicense(
               apiUrl,
@@ -517,10 +577,12 @@ export function buildDemoChromeShimScript(): string {
             return {
               ok: false,
               deviceId: store[DEVICE_ID_KEY],
+              deviceLabel: DEMO_DEVICE_LABEL,
               license: lockedLic,
               state: lockedLic,
               evaluation: evaluateLicense(lockedLic),
               defaultApiUrl: DEMO_URL,
+              apiUrlLocked: true,
               message: lockedLic.lastError,
             };
           }
@@ -529,10 +591,12 @@ export function buildDemoChromeShimScript(): string {
           return {
             ok: true,
             deviceId: store[DEVICE_ID_KEY],
+            deviceLabel: DEMO_DEVICE_LABEL,
             license: activeLic,
             state: activeLic,
             evaluation: evaluateLicense(activeLic),
             defaultApiUrl: DEMO_URL,
+            apiUrlLocked: true,
             message: "Kích hoạt thành công (Chế độ Demo)!",
           };
         }
@@ -540,22 +604,41 @@ export function buildDemoChromeShimScript(): string {
           const lic = store[LICENSE_KEY];
           const ev = evaluateLicense(lic);
           if (ev.unlocked) {
+            const now = Date.now();
             const synced = {
               ...lic,
               serverUsedToday: (Number(lic.serverUsedToday) || 0) + (Number(lic.pendingUsageDelta) || 0),
+              captchaCount: (Number(lic.captchaCount) || 0) + (Number(lic.pendingCaptchaDelta) || 0),
+              hddtCount: (Number(lic.hddtCount) || 0) + (Number(lic.pendingHddtDelta) || 0),
+              hosoCount: (Number(lic.hosoCount) || 0) + (Number(lic.pendingHosoDelta) || 0),
               pendingUsageDelta: 0,
-              lastVerifiedAt: Date.now(),
+              pendingCaptchaDelta: 0,
+              pendingHddtDelta: 0,
+              pendingHosoDelta: 0,
+              lastVerifiedAt: now,
+              lastServerNowMs: now,
+              lastSeenMs: now,
             };
             setStorageValues({ [LICENSE_KEY]: synced });
             return {
               ok: true,
               deviceId: store[DEVICE_ID_KEY],
+              deviceLabel: DEMO_DEVICE_LABEL,
               license: synced,
               evaluation: evaluateLicense(synced),
+              apiUrlLocked: true,
               message: "Đã đồng bộ Google Sheets (Chế độ Demo).",
             };
           }
-          return { ok: false, deviceId: store[DEVICE_ID_KEY], license: lic, evaluation: ev, message: "Chưa kích hoạt." };
+          return {
+            ok: false,
+            deviceId: store[DEVICE_ID_KEY],
+            deviceLabel: DEMO_DEVICE_LABEL,
+            license: lic,
+            evaluation: ev,
+            apiUrlLocked: true,
+            message: "Chưa kích hoạt.",
+          };
         }
         if (msg.type === "TAXCAP_LICENSE_DEACTIVATE") {
           const lockedLic = createLockedLicense(DEMO_URL, "");
@@ -563,9 +646,41 @@ export function buildDemoChromeShimScript(): string {
           return {
             ok: true,
             deviceId: store[DEVICE_ID_KEY],
+            deviceLabel: DEMO_DEVICE_LABEL,
             license: lockedLic,
             evaluation: evaluateLicense(lockedLic),
+            apiUrlLocked: true,
           };
+        }
+        if (msg.type === "TAXCAP_CHECK_MST") {
+          const lic = store[LICENSE_KEY];
+          const ev = evaluateLicense(lic);
+          if (!ev.unlocked) {
+            return { ok: false, locked: true, reason: ev.reason, message: ev.message };
+          }
+          const mst = normalizeDemoMst(msg.mst);
+          if (!mst) return { ok: true, mst: "", mstList: lic.mstList || [], maxMst: lic.maxMst || 0 };
+          const list = Array.isArray(lic.mstList) ? [...lic.mstList] : [];
+          if (!list.includes(mst)) {
+            if (lic.maxMst > 0 && list.length >= lic.maxMst) {
+              return {
+                ok: false,
+                reason: "MST_LIMIT",
+                mst,
+                maxMst: lic.maxMst,
+                mstList: list,
+                message: "Mã này chỉ hỗ trợ tối đa " + lic.maxMst + " MST. Đã gắn: " + list.join(", "),
+              };
+            }
+            list.push(mst);
+            setStorageValues({ [LICENSE_KEY]: { ...lic, mstList: list } });
+          }
+          return { ok: true, mst, mstList: list, maxMst: lic.maxMst || 0 };
+        }
+        if (msg.type === "TAXCAP_RECORD_USAGE") {
+          const feature = msg.feature === "hddt" || msg.feature === "hoso" ? msg.feature : "captcha";
+          recordDemoTabUsage(feature, msg.amount || 1);
+          return { ok: true };
         }
         if (msg.type === "TAXCAP_PING") {
           return {
@@ -598,6 +713,7 @@ export function buildDemoChromeShimScript(): string {
         if (msg?.type === "hoso-info") {
           return {
             ready: true,
+            mst: "0101234567",
             company: "0101234567 – CÔNG TY TNHH KẾ TOÁN MINH ANH",
             toKhai: DEMO_TO_KHAI,
             busy: activeJobs.hoso.running,
@@ -606,6 +722,7 @@ export function buildDemoChromeShimScript(): string {
         if (msg?.type === "hoso-status") {
           return {
             ready: true,
+            mst: "0101234567",
             company: "0101234567 – CÔNG TY TNHH KẾ TOÁN MINH ANH",
           };
         }

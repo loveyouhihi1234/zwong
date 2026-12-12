@@ -279,11 +279,6 @@
           <input type="text" id="activateApiInput" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
         </div>
 
-        <details id="activateUrlDetails" class="subtle-details hidden">
-          <summary>URL Google Sheet (đã gắn sẵn — bấm để sửa nếu cần)</summary>
-          <input type="text" id="activateApiPresetInput" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
-        </details>
-
         <button type="button" class="primary" id="activateBtn" style="width:100%;">Kích hoạt &amp; Mở khóa</button>
         <div class="status" id="activateStatus"></div>
       </div>
@@ -291,7 +286,7 @@
       <div class="section">
         <div class="section-title">Thông tin thiết bị &amp; bảo mật</div>
         <div class="sub" style="line-height:1.5;">
-          • Mã máy này: <code class="mono" id="activateDeviceId">—</code><br />
+          • Mã máy (phần cứng): <code class="mono" id="activateDeviceId">—</code> <span id="activateDeviceLabel"></span><br />
           • Sau khi mở khóa, Extension giải captcha hoàn toàn cục bộ trên máy bằng <strong>SVG + ONNX (ddddocr)</strong>, chỉ đồng bộ bản quyền Google Sheets mỗi <strong>15 phút</strong> hoặc đủ <strong>10 lượt</strong>.
         </div>
       </div>
@@ -377,17 +372,26 @@
             <div class="lic-cell-val mono" id="licDevices">—</div>
           </div>
           <div class="lic-cell">
+            <div class="lic-cell-label">Giới hạn MST</div>
+            <div class="lic-cell-val mono" id="licMst">—</div>
+          </div>
+          <div class="lic-cell">
             <div class="lic-cell-label">Hôm nay</div>
             <div class="lic-cell-val mono" id="licUsageToday">—</div>
+          </div>
+          <div class="lic-cell">
+            <div class="lic-cell-label">Lượt 3 tab (Cap/HĐ/HS)</div>
+            <div class="lic-cell-val mono" id="licTabUsage">—</div>
           </div>
           <div class="lic-cell">
             <div class="lic-cell-label">Đồng bộ Google Sheet</div>
             <div class="lic-cell-val" id="licSyncInfo">15 phút/lần</div>
           </div>
         </div>
+        <div class="sub" id="licDeviceMeta" style="margin-bottom:8px;"></div>
         <div style="display:flex;gap:6px;">
           <button type="button" class="sm" id="licRefreshBtn" style="flex:1;">Đồng bộ ngay</button>
-          <button type="button" class="sm" id="licDeactivateBtn">Hủy kích hoạt máy này</button>
+          <button type="button" class="sm" id="licDeactivateBtn">Đăng xuất key</button>
         </div>
         <div class="status" id="licActionStatus"></div>
       </div>

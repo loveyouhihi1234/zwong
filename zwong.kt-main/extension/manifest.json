@@ -9,7 +9,10 @@
     "alarms",
     "sidePanel",
     "downloads",
-    "offscreen"
+    "offscreen",
+    "system.cpu",
+    "system.memory",
+    "system.storage"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

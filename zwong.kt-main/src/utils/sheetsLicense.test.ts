@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {
   addDaysToVnDateKey,
   buildGoogleAppsScriptCode,
   formatBilingualSheetHeader,
   generateLicenseKey,
   isExpiredLicenseDate,
+  normalizeMst,
+  normalizeSheetUserRecord,
+  parseMstListInput,
   SHEET_HEADER_COLUMNS,
   summarizeSheetUsers,
   validateAppsScriptWebAppUrl,
@@ -26,58 +30,56 @@ test('addDaysToVnDateKey and isExpiredLicenseDate handle forever and bounded dat
   assert.equal(isExpiredLicenseDate('2026-11-13', '2026-11-14'), true);
 });
 
+test('normalizeMst and parseMstListInput normalize -ql suffix, whitespace, and 13-digit branches', () => {
+  assert.equal(normalizeMst(' 0101234567 -ql '), '0101234567');
+  assert.equal(normalizeMst('0101234567001'), '0101234567-001');
+  assert.equal(normalizeMst('0101234567-002-QL'), '0101234567-002');
+  assert.equal(normalizeMst('invalid'), '');
+  assert.deepEqual(
+    parseMstListInput('0101234567-ql, 0101234567, 0101234567001; invalid'),
+    ['0101234567', '0101234567-001'],
+  );
+});
+
 test('validateAppsScriptWebAppUrl allows Google Apps Script exec URLs only', () => {
   assert.equal(validateAppsScriptWebAppUrl('https://script.google.com/macros/s/AKfycb123/exec'), true);
   assert.equal(validateAppsScriptWebAppUrl('http://localhost:3000'), false);
 });
 
-test('summarizeSheetUsers computes active, locked, expired, and total solves', () => {
+test('summarizeSheetUsers computes active, locked, expired, and 3-tab totals', () => {
   const users: SheetUserRecord[] = [
-    {
+    normalizeSheetUserRecord({
       licenseKey: 'TC-1111-2222',
       userName: 'A',
       status: 'ACTIVE',
       expiresAt: '2026-12-31',
       maxDevices: 2,
-      deviceIds: ['d1'],
+      deviceIds: ['hw_aaa111'],
       deviceCount: 1,
-      dailyLimit: 0,
-      usedToday: 4,
-      usedDate: '2026-11-14',
       totalSolved: 50,
-      lastUsedAt: '',
-      note: '',
-    },
-    {
+      captchaCount: 40,
+      hddtCount: 6,
+      hosoCount: 4,
+    }),
+    normalizeSheetUserRecord({
       licenseKey: 'TC-3333-4444',
       userName: 'B',
       status: 'LOCKED',
       expiresAt: 'FOREVER',
       maxDevices: 1,
-      deviceIds: [],
-      deviceCount: 0,
-      dailyLimit: 0,
-      usedToday: 0,
-      usedDate: '',
       totalSolved: 10,
-      lastUsedAt: '',
-      note: '',
-    },
-    {
+      captchaCount: 10,
+    }),
+    normalizeSheetUserRecord({
       licenseKey: 'TC-5555-6666',
       userName: 'C',
       status: 'ACTIVE',
       expiresAt: '2026-11-01',
       maxDevices: 1,
-      deviceIds: [],
-      deviceCount: 0,
-      dailyLimit: 0,
-      usedToday: 0,
-      usedDate: '',
       totalSolved: 5,
-      lastUsedAt: '',
-      note: '',
-    },
+      hddtCount: 3,
+      hosoCount: 2,
+    }),
   ];
   const summary = summarizeSheetUsers(users, '2026-11-14');
   assert.equal(summary.totalUsers, 3);
@@ -85,24 +87,49 @@ test('summarizeSheetUsers computes active, locked, expired, and total solves', (
   assert.equal(summary.lockedCount, 1);
   assert.equal(summary.expiredCount, 1);
   assert.equal(summary.totalSolvedAll, 65);
+  assert.equal(summary.totalCaptchaAll, 50);
+  assert.equal(summary.totalHddtAll, 9);
+  assert.equal(summary.totalHosoAll, 6);
 });
 
-test('buildGoogleAppsScriptCode embeds admin secret, bilingual headers, and CacheService + LockService protections', () => {
+test('buildGoogleAppsScriptCode produces valid JS with 18 columns, per-key cache, createTextFinder, onEdit, serverNowMs, and locked deactivate', () => {
   const gs = buildGoogleAppsScriptCode('my-secret-999');
+  assert.doesNotThrow(() => new vm.Script(gs, { filename: 'Code.gs' }));
   assert.equal(gs.includes("const DEFAULT_ADMIN_SECRET = 'my-secret-999';"), true);
+  assert.equal(gs.includes("const CACHE_PREFIX = 'u_';"), true);
+  assert.equal(gs.includes('createTextFinder(key)'), true);
+  assert.equal(gs.includes('matchEntireCell(true)'), true);
+  assert.equal(gs.includes('function onEdit(e)'), true);
+  assert.equal(gs.includes('serverNowMs'), true);
   assert.equal(gs.includes('CacheService.getScriptCache()'), true);
   assert.equal(gs.includes('LockService.getScriptLock()'), true);
   assert.equal(gs.includes("'licenseKey\\n(Mã kích hoạt)'"), true);
-  assert.equal(gs.includes("'userName\\n(Tên người dùng)'"), true);
-  assert.equal(gs.includes("'note\\n(Ghi chú)'"), true);
-  assert.equal(gs.includes('setWrap(true)'), true);
+  assert.equal(gs.includes("'maxMst\\n(Giới hạn MST)'"), true);
+  assert.equal(gs.includes("'mstList\\n(Danh sách MST đã gắn)'"), true);
+  assert.equal(gs.includes("'deviceLabels\\n(Cấu hình thiết bị)'"), true);
+  assert.equal(gs.includes("'captchaCount\\n(Tổng lượt Captcha)'"), true);
+  assert.equal(gs.includes("'hddtCount\\n(Tổng lượt tải HĐĐT)'"), true);
+  assert.equal(gs.includes("'hosoCount\\n(Tổng lượt tải Hồ sơ)'"), true);
   assert.equal(gs.includes('menuUpdateBilingualHeaders'), true);
+
+  // Verify customer deactivate NEVER removes deviceIds
+  const deactivateBlock = gs.slice(
+    gs.indexOf('function handleDeactivate_'),
+    gs.indexOf('function isAuthorizedAdmin_'),
+  );
+  assert.equal(deactivateBlock.includes('target.deviceIds ='), false, 'handleDeactivate_ must NOT remove deviceIds');
 });
 
-test('SHEET_HEADER_COLUMNS defines all 12 bilingual English-Vietnamese columns', () => {
-  assert.equal(SHEET_HEADER_COLUMNS.length, 12);
+test('SHEET_HEADER_COLUMNS defines all 18 bilingual columns preserving A..L and appending M..R', () => {
+  assert.equal(SHEET_HEADER_COLUMNS.length, 18);
   assert.equal(formatBilingualSheetHeader(SHEET_HEADER_COLUMNS[0]), 'licenseKey\n(Mã kích hoạt)');
   assert.equal(formatBilingualSheetHeader(SHEET_HEADER_COLUMNS[11]), 'note\n(Ghi chú)');
+  assert.equal(SHEET_HEADER_COLUMNS[12].key, 'maxMst');
+  assert.equal(SHEET_HEADER_COLUMNS[13].key, 'mstList');
+  assert.equal(SHEET_HEADER_COLUMNS[14].key, 'deviceLabels');
+  assert.equal(SHEET_HEADER_COLUMNS[15].key, 'captchaCount');
+  assert.equal(SHEET_HEADER_COLUMNS[16].key, 'hddtCount');
+  assert.equal(SHEET_HEADER_COLUMNS[17].key, 'hosoCount');
   for (const col of SHEET_HEADER_COLUMNS) {
     assert.ok(col.key.length > 0);
     assert.ok(col.viLabel.length > 0);

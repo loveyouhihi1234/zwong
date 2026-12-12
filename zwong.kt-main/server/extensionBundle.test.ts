@@ -66,6 +66,9 @@ test('buildExtensionArtifacts packages unified 3-tab Side Panel extension with 4
   assert.equal(manifest.permissions.includes('sidePanel'), true);
   assert.equal(manifest.permissions.includes('downloads'), true);
   assert.equal(manifest.permissions.includes('offscreen'), true);
+  assert.equal(manifest.permissions.includes('system.cpu'), true);
+  assert.equal(manifest.permissions.includes('system.memory'), true);
+  assert.equal(manifest.permissions.includes('system.storage'), true);
   assert.equal(
     manifest.content_security_policy?.extension_pages?.includes("'wasm-unsafe-eval'"),
     true,
@@ -116,16 +119,19 @@ test('buildExtensionArtifacts packages unified 3-tab Side Panel extension with 4
   assert.equal(extRule.matches.includes('https://einvoice.vietcombank.com.vn/*'), true);
   assert.equal(extRule.matches.includes('https://*.vnpt-invoice.com.vn/*'), true);
 
-  // Verify exact top-level tab order in sidepanel.html: Tải HĐĐT -> Tải Hồ sơ -> Captcha
+  // Verify exact top-level tab order in sidepanel.html: Tải HĐĐT -> Tải Hồ sơ -> Captcha & locked URL UI
   const sidepanelHtml = await zip.file('sidepanel.html')!.async('string');
   const idxHddt = sidepanelHtml.indexOf('data-main-tab="hddt"');
   const idxHoso = sidepanelHtml.indexOf('data-main-tab="hoso"');
   const idxCaptcha = sidepanelHtml.indexOf('data-main-tab="captcha"');
   assert.equal(idxHddt > 0 && idxHoso > idxHddt && idxCaptcha > idxHoso, true);
+  assert.equal(sidepanelHtml.includes('shellUrlDetails'), false, 'Editable URL accordion must be removed from sidepanel.html');
 
-  // Verify global license guard & local ONNX offscreen solver in background.js (and zero Gemini calls)
+  // Verify global license guard, MST check, usage counters & local ONNX offscreen solver in background.js
   const backgroundJs = await zip.file('background.js')!.async('string');
   assert.equal(backgroundJs.includes('TAXCAP_CHECK_LICENSE'), true);
+  assert.equal(backgroundJs.includes('TAXCAP_CHECK_MST'), true);
+  assert.equal(backgroundJs.includes('TAXCAP_RECORD_USAGE'), true);
   assert.equal(backgroundJs.includes('TAXCAP_DOWNLOAD_FILE'), true);
   assert.equal(backgroundJs.includes('TAXCAP_SOLVE_ONNX'), true);
   assert.equal(backgroundJs.includes('openPanelOnActionClick: true'), true);
@@ -235,6 +241,11 @@ test('UI & reliability guarantees preserved: HDDT log visible + instant abort, H
   assert.equal(captchaPanelHtml.includes('ext_gov'), true, 'Captcha panel must include ext_gov group toggle');
   assert.equal(captchaPanelHtml.includes('ext_bank'), true, 'Captcha panel must include ext_bank group toggle');
   assert.equal(captchaPanelHtml.includes('ext_invoice'), true, 'Captcha panel must include ext_invoice group toggle');
+  assert.equal(captchaPanelHtml.includes('Đăng xuất key'), true, 'Captcha panel must use Đăng xuất key instead of Hủy kích hoạt');
+  assert.equal(captchaPanelHtml.includes('Hủy kích hoạt máy này'), false, 'Old Hủy kích hoạt máy này button must be removed');
+  assert.equal(captchaPanelHtml.includes('activateUrlDetails'), false, 'Editable URL accordion must be removed from captcha panel');
+  assert.equal(captchaPanelHtml.includes('id="licMst"'), true, 'Captcha panel must display MST quota');
+  assert.equal(captchaPanelHtml.includes('id="licTabUsage"'), true, 'Captcha panel must display 3-tab usage counters');
 
   // Verify packaged extension stays completely clean of demo-only shim
   assert.equal(files.some((f) => f.path.includes('demo-chrome-shim')), false);

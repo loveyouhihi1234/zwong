@@ -298,7 +298,7 @@ export const ExtensionDemoPanel: React.FC<ExtensionDemoPanelProps> = ({ onGoToPa
                     Bật/tắt 4 cổng Thuế chính, 3 nhóm <strong>42 cổng mở rộng</strong> và bấm <em>Xem danh sách 42 tên miền mở rộng</em>.
                   </li>
                   <li>
-                    Chuyển sang tab con <strong>Cấu hình</strong> để xem thông tin bản quyền, bấm <strong>Kiểm tra nạp mô hình ONNX</strong> hoặc thử <strong>Hủy kích hoạt máy này</strong> để khóa lại cả 3 tab.
+                    Chuyển sang tab con <strong>Cấu hình</strong> để xem định danh phần cứng, giới hạn MST, lượt dùng 3 tab, bấm <strong>Kiểm tra nạp mô hình ONNX</strong> hoặc thử <strong>Đăng xuất key</strong> để khóa lại cả 3 tab.
                   </li>
                 </ul>
                 <div className="flex flex-wrap items-center gap-2 pt-1">

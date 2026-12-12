@@ -19,18 +19,20 @@ const activateAlertText = document.getElementById("activateAlertText");
 const activateKeyInput = document.getElementById("activateKeyInput");
 const activateUrlDirectWrap = document.getElementById("activateUrlDirectWrap");
 const activateApiInput = document.getElementById("activateApiInput");
-const activateUrlDetails = document.getElementById("activateUrlDetails");
-const activateApiPresetInput = document.getElementById("activateApiPresetInput");
 const activateBtn = document.getElementById("activateBtn");
 const activateStatus = document.getElementById("activateStatus");
 const activateDeviceId = document.getElementById("activateDeviceId");
+const activateDeviceLabel = document.getElementById("activateDeviceLabel");
 
 const licUserName = document.getElementById("licUserName");
 const licCodeText = document.getElementById("licCodeText");
 const licBadge = document.getElementById("licBadge");
 const licExpires = document.getElementById("licExpires");
 const licDevices = document.getElementById("licDevices");
+const licMst = document.getElementById("licMst");
 const licUsageToday = document.getElementById("licUsageToday");
+const licTabUsage = document.getElementById("licTabUsage");
+const licDeviceMeta = document.getElementById("licDeviceMeta");
 const licSyncInfo = document.getElementById("licSyncInfo");
 const licRefreshBtn = document.getElementById("licRefreshBtn");
 const licDeactivateBtn = document.getElementById("licDeactivateBtn");
@@ -146,10 +148,16 @@ function renderLicenseUi(licStatus) {
   const lic = licStatus?.license || {};
   const evalState = licStatus?.evaluation || { unlocked: false, reason: "UNACTIVATED" };
   const deviceId = licStatus?.deviceId || "—";
-  const presetUrl = lic.licenseApiUrl || licStatus?.defaultApiUrl || self.TAXCAP_DEFAULTS?.licenseApiUrl || "";
+  const deviceLabel = licStatus?.deviceLabel || "";
+  const hardcodedUrl = String(
+    licStatus?.defaultApiUrl || self.TAXCAP_DEFAULTS?.licenseApiUrl || "",
+  ).trim();
 
   licenseUnlocked = Boolean(evalState.unlocked);
   activateDeviceId.textContent = deviceId;
+  if (activateDeviceLabel) {
+    activateDeviceLabel.textContent = deviceLabel ? `(${deviceLabel})` : "";
+  }
 
   for (const btn of tabButtons) {
     btn.disabled = !licenseUnlocked;
@@ -174,14 +182,12 @@ function renderLicenseUi(licStatus) {
     panelActivate.classList.remove("hidden");
 
     activateKeyInput.value = lic.licenseKey || "";
-    if (presetUrl) {
+    if (hardcodedUrl) {
       activateUrlDirectWrap.classList.add("hidden");
-      activateUrlDetails.classList.remove("hidden");
-      activateApiPresetInput.value = presetUrl;
+      activateApiInput.value = "";
     } else {
       activateUrlDirectWrap.classList.remove("hidden");
-      activateUrlDetails.classList.add("hidden");
-      activateApiInput.value = "";
+      activateApiInput.value = lic.licenseApiUrl || "";
     }
 
     if (evalState.reason && evalState.reason !== "UNACTIVATED") {
@@ -201,9 +207,25 @@ function renderLicenseUi(licStatus) {
   licExpires.textContent =
     !lic.expiresAt || lic.expiresAt === "FOREVER" ? "Vĩnh viễn" : lic.expiresAt;
   licDevices.textContent = `${lic.deviceCount || 1}/${lic.maxDevices || 1} máy`;
+  if (licMst) {
+    const maxMst = Number(lic.maxMst) || 0;
+    const mstCount = Array.isArray(lic.mstList) ? lic.mstList.length : 0;
+    licMst.textContent = maxMst > 0 ? `${mstCount}/${maxMst} MST` : "Không giới hạn";
+  }
   const used = Number(evalState.effectiveUsedToday) || 0;
   licUsageToday.textContent =
     lic.dailyLimit > 0 ? `${used}/${lic.dailyLimit}` : `${used} (Không giới hạn)`;
+  if (licTabUsage) {
+    const cap = (Number(lic.captchaCount) || 0) + (Number(lic.pendingCaptchaDelta) || 0);
+    const hddt = (Number(lic.hddtCount) || 0) + (Number(lic.pendingHddtDelta) || 0);
+    const hoso = (Number(lic.hosoCount) || 0) + (Number(lic.pendingHosoDelta) || 0);
+    licTabUsage.textContent = `${cap} / ${hddt} / ${hoso}`;
+  }
+  if (licDeviceMeta) {
+    licDeviceMeta.textContent = deviceLabel
+      ? `Máy này: ${deviceId} · ${deviceLabel}`
+      : `Máy này: ${deviceId}`;
+  }
   const minsLeft = Math.max(0, Math.ceil((evalState.msUntilRefresh || 0) / 60000));
   const pendingCount = Number(lic.pendingUsageDelta) || 0;
   licSyncInfo.textContent =
@@ -329,9 +351,8 @@ pingBtn.addEventListener("click", async () => {
 
 activateBtn.addEventListener("click", async () => {
   const key = activateKeyInput.value.trim().toUpperCase();
-  const url = activateUrlDirectWrap.classList.contains("hidden")
-    ? activateApiPresetInput.value.trim()
-    : activateApiInput.value.trim();
+  const hardcodedUrl = String(self.TAXCAP_DEFAULTS?.licenseApiUrl || "").trim();
+  const url = hardcodedUrl || activateApiInput.value.trim();
 
   if (!key) {
     activateStatus.className = "status err";
@@ -387,7 +408,7 @@ licRefreshBtn.addEventListener("click", async () => {
 
 licDeactivateBtn.addEventListener("click", async () => {
   licActionStatus.className = "status";
-  licActionStatus.textContent = "Đang gỡ thiết bị khỏi Google Sheets...";
+  licActionStatus.textContent = "Đang đồng bộ lượt dùng & đăng xuất key...";
   licDeactivateBtn.disabled = true;
   try {
     const res = await chrome.runtime.sendMessage({ type: "TAXCAP_LICENSE_DEACTIVATE" });

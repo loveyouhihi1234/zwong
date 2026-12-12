@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   KeyRound,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -16,6 +17,7 @@ import {
   Unlock,
   CalendarPlus,
   BookOpen,
+  X,
 } from 'lucide-react';
 import {
   addDaysToVnDateKey,
@@ -24,6 +26,8 @@ import {
   generateLicenseKey,
   getVnTodayDateKey,
   isExpiredLicenseDate,
+  normalizeSheetUserRecord,
+  parseMstListInput,
   SHEET_HEADER_COLUMNS,
   summarizeSheetUsers,
   validateAppsScriptWebAppUrl,
@@ -69,6 +73,11 @@ export const UsersAdminPanel: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showSetupGuide, setShowSetupGuide] = useState<boolean>(() => !localStorage.getItem(SHEETS_URL_STORAGE_KEY));
 
+  // Inline MST editor state
+  const [editingMstKey, setEditingMstKey] = useState<string>('');
+  const [editMaxMstDraft, setEditMaxMstDraft] = useState<number>(0);
+  const [editMstListDraft, setEditMstListDraft] = useState<string>('');
+
   // Generator state for Code.gs setup helper
   const [setupSecretDraft, setSetupSecretDraft] = useState<string>('taxcap-admin-2026');
   const [copiedScript, setCopiedScript] = useState<boolean>(false);
@@ -80,6 +89,7 @@ export const UsersAdminPanel: React.FC = () => {
   const [newDuration, setNewDuration] = useState<'7' | '30' | '90' | '365' | 'FOREVER' | 'CUSTOM'>('30');
   const [newCustomDate, setNewCustomDate] = useState<string>(() => addDaysToVnDateKey(30));
   const [newMaxDevices, setNewMaxDevices] = useState<number>(2);
+  const [newMaxMst, setNewMaxMst] = useState<number>(0);
   const [newDailyLimit, setNewDailyLimit] = useState<number>(0);
   const [newNote, setNewNote] = useState<string>('');
   const [creating, setCreating] = useState<boolean>(false);
@@ -120,7 +130,7 @@ export const UsersAdminPanel: React.FC = () => {
     sessionStorage.removeItem(LEGACY_ADMIN_SECRET_STORAGE_KEY);
     setFeedback({
       type: 'ok',
-      text: 'Đã xóa liên kết Google Sheet cũ. Hãy làm theo 4 bước bên dưới để tạo Sheet mới và dán URL Apps Script mới.',
+      text: 'Đã xóa liên kết Google Sheet cũ. Hãy làm theo 4 bước bên dưới để tạo Sheet mới hoặc cập nhật Code.gs 18 cột.',
     });
   };
 
@@ -143,7 +153,7 @@ export const UsersAdminPanel: React.FC = () => {
       setLoading(true);
       setFeedback(null);
       try {
-        const res = await callSheetsApi<{ users?: SheetUserRecord[] }>(url, {
+        const res = await callSheetsApi<{ users?: Partial<SheetUserRecord>[] }>(url, {
           action: 'admin_list',
           adminSecret: secret,
         });
@@ -152,7 +162,10 @@ export const UsersAdminPanel: React.FC = () => {
           setFeedback({ type: 'err', text: res.message || 'Không xác thực được quyền Admin.' });
           return;
         }
-        setUsers(Array.isArray(res.users) ? res.users : []);
+        const normalized = Array.isArray(res.users)
+          ? res.users.map((row) => normalizeSheetUserRecord(row))
+          : [];
+        setUsers(normalized);
         setConnected(true);
         localStorage.setItem(SHEETS_URL_STORAGE_KEY, url);
         setShowSetupGuide(false);
@@ -190,7 +203,10 @@ export const UsersAdminPanel: React.FC = () => {
       return (
         u.licenseKey.toLowerCase().includes(q) ||
         u.userName.toLowerCase().includes(q) ||
-        u.note.toLowerCase().includes(q)
+        u.note.toLowerCase().includes(q) ||
+        u.mstList.some((m) => m.toLowerCase().includes(q)) ||
+        u.deviceLabels.some((d) => d.toLowerCase().includes(q)) ||
+        u.deviceIds.some((d) => d.toLowerCase().includes(q))
       );
     });
   }, [users, searchQuery, statusFilter, todayKey]);
@@ -240,6 +256,7 @@ export const UsersAdminPanel: React.FC = () => {
         status: 'ACTIVE',
         expiresAt,
         maxDevices: newMaxDevices,
+        maxMst: newMaxMst,
         dailyLimit: newDailyLimit,
         note: newNote.trim(),
       });
@@ -248,7 +265,11 @@ export const UsersAdminPanel: React.FC = () => {
         return;
       }
       await navigator.clipboard.writeText(cleanKey).catch(() => {});
-      setFeedback({ type: 'ok', text: `Đã tạo & sao chép mã ${cleanKey} (Hạn: ${expiresAt === 'FOREVER' ? 'Vĩnh viễn' : expiresAt}).` });
+      const mstLabel = newMaxMst > 0 ? `${newMaxMst} MST` : 'Không giới hạn MST';
+      setFeedback({
+        type: 'ok',
+        text: `Đã tạo & sao chép mã ${cleanKey} (Hạn: ${expiresAt === 'FOREVER' ? 'Vĩnh viễn' : expiresAt} · ${mstLabel}).`,
+      });
       setNewKey(generateLicenseKey());
       setNewName('');
       setNewNote('');
@@ -262,7 +283,14 @@ export const UsersAdminPanel: React.FC = () => {
 
   const handleUpdateUser = async (
     user: SheetUserRecord,
-    patch: { status?: 'ACTIVE' | 'LOCKED'; expiresAt?: string; resetDevices?: boolean },
+    patch: {
+      status?: 'ACTIVE' | 'LOCKED';
+      expiresAt?: string;
+      resetDevices?: boolean;
+      resetMst?: boolean;
+      maxMst?: number;
+      mstList?: string[];
+    },
     successLabel: string,
   ) => {
     setActionBusyKey(user.licenseKey);
@@ -279,12 +307,31 @@ export const UsersAdminPanel: React.FC = () => {
         return;
       }
       setFeedback({ type: 'ok', text: `${user.licenseKey}: ${successLabel}` });
+      setEditingMstKey('');
       await fetchUsers();
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Lỗi cập nhật.' });
     } finally {
       setActionBusyKey('');
     }
+  };
+
+  const openInlineMstEditor = (u: SheetUserRecord) => {
+    setEditingMstKey(u.licenseKey);
+    setEditMaxMstDraft(u.maxMst);
+    setEditMstListDraft(u.mstList.join(', '));
+  };
+
+  const handleSaveInlineMst = async (u: SheetUserRecord) => {
+    const parsedList = parseMstListInput(editMstListDraft);
+    await handleUpdateUser(
+      u,
+      {
+        maxMst: Math.max(0, Number(editMaxMstDraft) || 0),
+        mstList: parsedList,
+      },
+      `Đã lưu MST (${parsedList.length}/${editMaxMstDraft > 0 ? editMaxMstDraft : '∞'})`,
+    );
   };
 
   const handleDeleteUser = async (licenseKey: string) => {
@@ -319,10 +366,10 @@ export const UsersAdminPanel: React.FC = () => {
             <FileSpreadsheet className="h-5 w-5 text-emerald-700 shrink-0" />
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Quản lý Người dùng qua Google Sheets
+                Quản lý Người dùng qua Google Sheets (18 cột)
               </h2>
               <p className="text-xs text-slate-600">
-                Extension đồng bộ mỗi <span className="font-semibold">15 phút</span> hoặc gom lô <span className="font-semibold">10 lượt</span> + <code className="font-mono">CacheService</code> phía Google Apps Script để tránh vượt hạn mức.
+                Định danh phần cứng <code className="font-mono">hw_...</code> (CPU · RAM · Ổ cứng cố định · OS), giới hạn MST chung cho HĐĐT &amp; Hồ sơ, cache riêng từng key <code className="font-mono">u_&lt;key&gt;</code> và tự xóa cache khi sửa tay (<code className="font-mono">onEdit</code>).
               </p>
             </div>
           </div>
@@ -344,7 +391,7 @@ export const UsersAdminPanel: React.FC = () => {
               className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
             >
               <BookOpen className="h-3.5 w-3.5" />
-              <span>{showSetupGuide ? 'Ẩn hướng dẫn cài đặt' : 'Hướng dẫn cài từ đầu (Code · Sheet · GitHub Pages)'}</span>
+              <span>{showSetupGuide ? 'Ẩn hướng dẫn cài đặt' : 'Hướng dẫn cài & nâng cấp Code.gs 18 cột'}</span>
             </button>
           </div>
         </div>
@@ -419,10 +466,10 @@ export const UsersAdminPanel: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-semibold text-sky-950">
-                  Hướng dẫn cài đặt trọn gói từ đầu (Cài Code · Google Sheet mới · GitHub Pages · Extension)
+                  Hướng dẫn cài đặt &amp; nâng cấp trọn gói (Code.gs 18 cột · Google Sheet · GitHub Pages · Extension)
                 </div>
                 <p className="mt-0.5 text-[11px] text-sky-900/80">
-                  Đặt mật khẩu Admin trước, sau đó bấm <strong>Sao chép Code.gs</strong> (đã có sẵn 12 cột tiêu đề song ngữ Anh – Việt).
+                  Đặt mật khẩu Admin trước, sau đó bấm <strong>Sao chép Code.gs</strong> (đã nâng cấp lên 18 cột song ngữ A → R, tương thích ngược 100% với Sheet 12 cột cũ).
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -447,60 +494,52 @@ export const UsersAdminPanel: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs leading-relaxed text-slate-700">
               <div className="rounded-lg border border-sky-200 bg-white p-3.5 space-y-1.5">
-                <div className="font-semibold text-slate-900">Bước 1 — Cài Code trên máy (nếu chạy nội bộ hoặc sửa code)</div>
+                <div className="font-semibold text-slate-900">Bước 1 — Nâng cấp Sheet cũ (giữ nguyên link /exec cũ)</div>
                 <ol className="list-decimal pl-4 space-y-1">
-                  <li>Cài sẵn <strong>Node.js 20+</strong>, tải hoặc giải nén thư mục mã nguồn dự án về máy.</li>
-                  <li>Mở Terminal tại thư mục dự án, chạy <code className="font-mono bg-slate-100 px-1 rounded">npm install</code> để cài gói phụ thuộc.</li>
-                  <li>Nếu muốn chạy cả Backend Proxy: tạo file <code className="font-mono bg-slate-100 px-1 rounded">.env</code> từ <code className="font-mono bg-slate-100 px-1 rounded">.env.example</code> rồi chạy <code className="font-mono bg-slate-100 px-1 rounded">npm run dev</code> (mở <code className="font-mono">http://localhost:3000</code>).</li>
-                  <li>Nếu chỉ cần trang Admin + tải Extension miễn phí, đẩy thẳng lên GitHub ở Bước 3 (không cần thuê server).</li>
+                  <li>Mở Google Sheet đang dùng → menu <strong>Tiện ích mở rộng → Apps Script</strong>.</li>
+                  <li>Dán đè toàn bộ đoạn <code className="font-mono">Code.gs</code> mới vừa sao chép ở nút trên và bấm <strong>Lưu (Ctrl+S)</strong>.</li>
+                  <li>Bấm <strong>Triển khai → Quản lý các bản triển khai (Manage deployments)</strong> → biểu tượng bút chì <strong>Chỉnh sửa</strong> → mục Phiên bản chọn <strong>Phiên bản mới (New version)</strong> → <strong>Triển khai</strong> (link <code className="font-mono">/exec</code> giữ nguyên 100%).</li>
+                  <li>Quay lại Sheet, mở menu <strong>TaxCap Admin → 4. Cập nhật tiêu đề 18 cột</strong> để bổ sung 6 cột M → R mà không lệch dữ liệu khách cũ.</li>
                 </ol>
               </div>
 
               <div className="rounded-lg border border-sky-200 bg-white p-3.5 space-y-1.5">
-                <div className="font-semibold text-slate-900">Bước 2 — Tạo Google Sheet mới &amp; triển khai Apps Script</div>
+                <div className="font-semibold text-slate-900">Bước 2 — Hoặc tạo Google Sheet mới tinh</div>
                 <ol className="list-decimal pl-4 space-y-1">
-                  <li>Truy cập <code className="font-mono">sheets.new</code> để tạo 1 file Google Sheet mới (để quyền <strong>Riêng tư</strong>, không cần share).</li>
-                  <li>Vào menu <strong>Tiện ích mở rộng (Extensions) → Apps Script</strong>.</li>
-                  <li>Xóa hết code mặc định, dán đoạn <code className="font-mono">Code.gs</code> vừa sao chép ở nút trên và bấm <strong>Lưu (Ctrl+S)</strong>.</li>
-                  <li>(Tùy chọn) Chọn hàm <code className="font-mono">menuInitSheet</code> → bấm <strong>Chạy (Run)</strong> và cấp quyền để tạo ngay sheet <strong>Users</strong> với 12 tiêu đề song ngữ Anh – Việt.</li>
-                  <li>Bấm <strong>Triển khai (Deploy) → Tùy chọn triển khai mới → Ứng dụng web (Web app)</strong>:
-                    <ul className="list-disc pl-4 mt-0.5 text-[11px] text-slate-600">
-                      <li>Thực thi dưới tên: <strong>Tôi (Me)</strong></li>
-                      <li>Ai có quyền truy cập: <strong>Bất kỳ ai (Anyone)</strong></li>
-                    </ul>
-                  </li>
-                  <li>Chép URL <code className="font-mono">https://script.google.com/macros/s/.../exec</code> dán vào ô phía trên và bấm <strong>Kết nối</strong>.</li>
+                  <li>Truy cập <code className="font-mono">sheets.new</code> để tạo file Google Sheet mới (để quyền <strong>Riêng tư</strong>).</li>
+                  <li>Vào <strong>Tiện ích mở rộng → Apps Script</strong>, dán <code className="font-mono">Code.gs</code> và bấm <strong>Lưu</strong>.</li>
+                  <li>Chọn hàm <code className="font-mono">menuInitSheet</code> → bấm <strong>Chạy (Run)</strong> và cấp quyền để tạo bảng <strong>Users</strong> 18 cột.</li>
+                  <li>Bấm <strong>Triển khai → Tùy chọn triển khai mới → Ứng dụng web</strong> (Thực thi: <strong>Tôi</strong> · Quyền truy cập: <strong>Bất kỳ ai</strong>) rồi dán URL <code className="font-mono">/exec</code> lên ô phía trên.</li>
                 </ol>
               </div>
 
               <div className="rounded-lg border border-sky-200 bg-white p-3.5 space-y-1.5">
                 <div className="font-semibold text-slate-900">Bước 3 — Đưa trang quản trị lên GitHub Pages (Miễn phí)</div>
                 <ol className="list-decimal pl-4 space-y-1">
-                  <li>Tạo 1 repository mới trên GitHub và đẩy toàn bộ mã nguồn lên nhánh <code className="font-mono">main</code> (dự án đã có sẵn file <code className="font-mono">.github/workflows/deploy-pages.yml</code>).</li>
-                  <li>Trên repo GitHub, vào <strong>Settings → Pages</strong> → mục <strong>Build and deployment / Source</strong> chọn <strong>GitHub Actions</strong>.</li>
-                  <li>Vào tab <strong>Actions</strong> chờ workflow <em>Deploy TaxCap Studio to GitHub Pages</em> chạy xanh (~1 phút).</li>
-                  <li>Mở link <code className="font-mono">https://&lt;tên-github&gt;.github.io/&lt;tên-repo&gt;/</code> → vào tab <strong>Quản lý User</strong> dán URL Apps Script mới + Mật khẩu Admin.</li>
+                  <li>Đẩy mã nguồn lên nhánh <code className="font-mono">main</code> (dự án có sẵn <code className="font-mono">.github/workflows/deploy-pages.yml</code>).</li>
+                  <li>Vào <strong>Settings → Pages</strong> → mục <strong>Source</strong> chọn <strong>GitHub Actions</strong>.</li>
+                  <li>Chờ workflow chạy xanh (~1 phút) rồi mở link GitHub Pages, vào tab <strong>Quản lý User</strong> để kết nối.</li>
                 </ol>
               </div>
 
               <div className="rounded-lg border border-sky-200 bg-white p-3.5 space-y-1.5">
-                <div className="font-semibold text-slate-900">Bước 4 — Tạo Mã kích hoạt &amp; gửi Extension 3-trong-1</div>
+                <div className="font-semibold text-slate-900">Bước 4 — Đóng gói Extension khóa cứng URL &amp; gửi khách</div>
                 <ol className="list-decimal pl-4 space-y-1">
-                  <li>Ở khung <strong>Tạo mã kích hoạt mới</strong> bên dưới, nhập tên khách, thời hạn, số máy → bấm <strong>Tạo &amp; Sao chép mã</strong>.</li>
-                  <li>Chuyển sang tab <strong>Tải &amp; Cài Extension</strong> (URL Sheet mới đã tự đồng bộ sẵn) → bấm <strong>Tải Extension Hợp Nhất (.zip)</strong>.</li>
-                  <li>Gửi file <code className="font-mono">taxcap-suite-mv3.zip</code> + mã kích hoạt cho người dùng để giải nén và cài qua <code className="font-mono">chrome://extensions</code> → <strong>Developer mode</strong> → <strong>Load unpacked</strong>.</li>
+                  <li>Tạo mã kích hoạt bên dưới (chọn số máy + giới hạn MST nếu bán theo doanh nghiệp).</li>
+                  <li>Sang tab <strong>Tải &amp; Cài Extension</strong> → tải <code className="font-mono">taxcap-suite-mv3.zip</code>: URL Apps Script sẽ được <strong>khóa cứng</strong> trong <code className="font-mono">config.js</code> và ẩn ô sửa URL ở máy khách.</li>
+                  <li>Khách chỉ có nút <strong>Đăng xuất key</strong>; muốn chuyển sang máy tính mới phải liên hệ Admin bấm <strong>Reset máy</strong>.</li>
                 </ol>
               </div>
             </div>
 
-            {/* Bilingual 12-column schema reference */}
+            {/* Bilingual 18-column schema reference */}
             <div className="rounded-lg border border-sky-200 bg-white overflow-hidden">
               <div className="border-b border-slate-200 bg-slate-50 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-900">
-                  Cấu trúc 12 cột tiêu đề song ngữ (Anh – Việt) trong sheet Users
+                  Cấu trúc 18 cột tiêu đề song ngữ (Anh – Việt) trong sheet Users (A → R)
                 </span>
                 <span className="text-[11px] text-slate-500">
-                  Tự động tạo khi chạy <code className="font-mono">Code.gs</code> lần đầu hoặc từ menu <strong>TaxCap Admin</strong> trong Sheet
+                  Giữ nguyên 12 cột cũ A → L, nối thêm 6 cột mới M → R
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 divide-y sm:divide-y-0 sm:gap-px bg-slate-100">
@@ -520,7 +559,7 @@ export const UsersAdminPanel: React.FC = () => {
             <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11.5px] text-emerald-900">
               <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
               <span>
-                <strong>Chống chạm giới hạn Google Sheets:</strong> Extension lưu cache cục bộ <strong>15 phút</strong> và gom mỗi <strong>10 lượt giải</strong> mới đồng bộ 1 lần; phía Apps Script có thêm <code className="font-mono">CacheService</code> (60s) và <code className="font-mono">LockService</code> nên 1 người dùng chỉ tạo ~15–25 request/ngày.
+                <strong>Hiệu năng &amp; chống lách bản quyền:</strong> Apps Script lưu cache riêng từng mã (<code className="font-mono">u_&lt;key&gt;</code>), tra đúng 1 dòng bằng <code className="font-mono">createTextFinder</code>, tự xóa cache ngay khi bạn sửa tay (<code className="font-mono">onEdit</code>) và trả về <code className="font-mono">serverNowMs</code> chống tua ngược đồng hồ máy tính.
               </span>
             </div>
           </div>
@@ -544,8 +583,11 @@ export const UsersAdminPanel: React.FC = () => {
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs text-slate-500">Tổng captcha đã giải</div>
+          <div className="text-xs text-slate-500">Tổng lượt dùng (3 tab)</div>
           <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-sky-700">{summary.totalSolvedAll}</div>
+          <div className="mt-1 font-mono text-[10.5px] text-slate-500 tabular-nums">
+            Cap: {summary.totalCaptchaAll} · HĐ: {summary.totalHddtAll} · HS: {summary.totalHosoAll}
+          </div>
         </div>
       </div>
 
@@ -623,19 +665,33 @@ export const UsersAdminPanel: React.FC = () => {
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
           {newDuration === 'CUSTOM' && (
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700">Ngày hết hạn</label>
               <input
                 type="date"
                 value={newCustomDate}
                 onChange={(e) => setNewCustomDate(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs text-slate-900"
               />
             </div>
           )}
 
-          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-3' : 'sm:col-span-3'}>
-            <label className="block text-xs font-medium text-slate-700">Giới hạn lượt/ngày (0 = không giới hạn)</label>
+          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+            <label htmlFor="new-max-mst-input" className="block text-xs font-medium text-slate-700">
+              Giới hạn MST (0 = không giới hạn)
+            </label>
+            <input
+              id="new-max-mst-input"
+              type="number"
+              min={0}
+              value={newMaxMst}
+              onChange={(e) => setNewMaxMst(Math.max(0, Number(e.target.value) || 0))}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
+            />
+          </div>
+
+          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+            <label className="block text-xs font-medium text-slate-700">Giới hạn lượt/ngày (0 = KGH)</label>
             <input
               type="number"
               min={0}
@@ -645,18 +701,18 @@ export const UsersAdminPanel: React.FC = () => {
             />
           </div>
 
-          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-4' : 'sm:col-span-6'}>
+          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-4' : 'sm:col-span-4'}>
             <label className="block text-xs font-medium text-slate-700">Ghi chú (Zalo / SĐT / Gói)</label>
             <input
               type="text"
               value={newNote}
               onChange={(e) => setNewNote(e.target.value)}
-              placeholder="Ví dụ: Zalo 0901xxx - Gói năm"
+              placeholder="Ví dụ: Zalo 0901xxx - Gói 3 MST"
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
             />
           </div>
 
-          <div className={newDuration === 'CUSTOM' ? 'sm:col-span-2' : 'sm:col-span-3'}>
+          <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={creating || !connected}
@@ -679,8 +735,8 @@ export const UsersAdminPanel: React.FC = () => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm tên, mã hoặc ghi chú..."
-                className="rounded-lg border border-slate-200 pl-8 pr-3 py-1.5 text-xs text-slate-900 w-56 focus:border-sky-600 focus:outline-none"
+                placeholder="Tìm tên, mã, MST hoặc cấu hình máy..."
+                className="rounded-lg border border-slate-200 pl-8 pr-3 py-1.5 text-xs text-slate-900 w-64 focus:border-sky-600 focus:outline-none"
               />
             </div>
             <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
@@ -727,8 +783,9 @@ export const UsersAdminPanel: React.FC = () => {
                   <th className="px-4 py-2.5 font-semibold">Người dùng &amp; Mã</th>
                   <th className="px-3 py-2.5 font-semibold">Trạng thái</th>
                   <th className="px-3 py-2.5 font-semibold">Hết hạn</th>
-                  <th className="px-3 py-2.5 font-semibold">Thiết bị</th>
-                  <th className="px-3 py-2.5 font-semibold">Hôm nay / Tổng</th>
+                  <th className="px-3 py-2.5 font-semibold">Thiết bị (Phần cứng)</th>
+                  <th className="px-3 py-2.5 font-semibold">MST đã gắn</th>
+                  <th className="px-3 py-2.5 font-semibold">Lượt dùng (3 tab)</th>
                   <th className="px-3 py-2.5 font-semibold">Dùng gần nhất</th>
                   <th className="px-4 py-2.5 font-semibold text-right">Thao tác 1 chạm</th>
                 </tr>
@@ -738,9 +795,10 @@ export const UsersAdminPanel: React.FC = () => {
                   const expired = isExpiredLicenseDate(u.expiresAt, todayKey);
                   const busy = actionBusyKey === u.licenseKey;
                   const usedTodayClean = u.usedDate === todayKey ? u.usedToday : 0;
+                  const isEditingMst = editingMstKey === u.licenseKey;
 
                   return (
-                    <tr key={u.licenseKey} className="hover:bg-slate-50/70">
+                    <tr key={u.licenseKey} className="hover:bg-slate-50/70 align-top">
                       <td className="px-4 py-3">
                         <div className="font-semibold text-slate-900">{u.userName || '—'}</div>
                         <div className="mt-0.5 flex items-center gap-1.5">
@@ -779,20 +837,113 @@ export const UsersAdminPanel: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {u.expiresAt === 'FOREVER' ? 'Vĩnh viễn' : u.expiresAt}
                       </td>
 
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
-                        {u.deviceCount}/{u.maxDevices}
+                      <td className="px-3 py-3 max-w-[240px]">
+                        <div className="font-mono tabular-nums font-semibold text-slate-800">
+                          {u.deviceCount}/{u.maxDevices} máy
+                        </div>
+                        {u.deviceLabels.length > 0 ? (
+                          <div className="mt-1 space-y-0.5">
+                            {u.deviceLabels.map((lbl, idx) => (
+                              <div
+                                key={`${u.licenseKey}-dev-${idx}`}
+                                className="text-[10.5px] leading-snug text-slate-600 break-words"
+                              >
+                                {lbl}
+                              </div>
+                            ))}
+                          </div>
+                        ) : u.deviceIds.length > 0 ? (
+                          <div className="mt-1 font-mono text-[10.5px] text-slate-500 break-all">
+                            {u.deviceIds.join(', ')}
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 text-[10.5px] text-slate-400">Chưa gắn máy</div>
+                        )}
                       </td>
 
-                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700">
-                        {u.dailyLimit > 0 ? `${usedTodayClean}/${u.dailyLimit}` : usedTodayClean} ·{' '}
-                        <span className="font-semibold text-slate-900">{u.totalSolved}</span>
+                      <td className="px-3 py-3 max-w-[210px]">
+                        {isEditingMst ? (
+                          <div className="space-y-1.5 rounded-lg border border-sky-200 bg-sky-50/60 p-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10.5px] text-slate-600 whitespace-nowrap">Giới hạn:</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editMaxMstDraft}
+                                onChange={(e) => setEditMaxMstDraft(Math.max(0, Number(e.target.value) || 0))}
+                                className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-900"
+                              />
+                              <span className="text-[10px] text-slate-500">(0=∞)</span>
+                            </div>
+                            <input
+                              type="text"
+                              value={editMstListDraft}
+                              onChange={(e) => setEditMstListDraft(e.target.value)}
+                              placeholder="0101234567, 0101234567-001"
+                              className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-900"
+                            />
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSaveInlineMst(u)}
+                                className="rounded bg-sky-700 px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-sky-800"
+                              >
+                                Lưu MST
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingMstKey('')}
+                                className="rounded border border-slate-300 bg-white p-0.5 text-slate-500 hover:text-slate-800"
+                                aria-label="Hủy sửa MST"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono tabular-nums font-semibold text-slate-800">
+                                {u.mstList.length}/{u.maxMst > 0 ? u.maxMst : '∞'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => openInlineMstEditor(u)}
+                                className="inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50"
+                                title="Sửa giới hạn MST hoặc danh sách MST"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                                <span>Sửa</span>
+                              </button>
+                            </div>
+                            {u.mstList.length > 0 ? (
+                              <div className="mt-1 font-mono text-[10.5px] leading-snug text-slate-600 break-words">
+                                {u.mstList.join(', ')}
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 text-[10.5px] text-slate-400">Chưa gắn MST</div>
+                            )}
+                          </div>
+                        )}
                       </td>
 
-                      <td className="px-3 py-3 font-mono text-[11px] text-slate-500">
+                      <td className="px-3 py-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        <div>
+                          {u.dailyLimit > 0 ? `${usedTodayClean}/${u.dailyLimit}` : usedTodayClean} ·{' '}
+                          <span className="font-semibold text-slate-900">{u.totalSolved}</span>
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] text-slate-500">
+                          Cap: {u.captchaCount} · HĐ: {u.hddtCount} · HS: {u.hosoCount}
+                        </div>
+                      </td>
+
+                      <td className="px-3 py-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                         {u.lastUsedAt || 'Chưa dùng'}
                       </td>
 
@@ -837,12 +988,24 @@ export const UsersAdminPanel: React.FC = () => {
                             type="button"
                             disabled={busy || u.deviceCount === 0}
                             onClick={() =>
-                              handleUpdateUser(u, { resetDevices: true }, 'Đã xóa danh sách thiết bị')
+                              handleUpdateUser(u, { resetDevices: true }, 'Đã xóa danh sách thiết bị & cấu hình')
                             }
                             className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span>Reset máy</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busy || u.mstList.length === 0}
+                            onClick={() =>
+                              handleUpdateUser(u, { resetMst: true }, 'Đã xóa danh sách MST đã gắn')
+                            }
+                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reset MST</span>
                           </button>
 
                           {confirmDeleteKey === u.licenseKey ? (

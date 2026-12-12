@@ -64,6 +64,14 @@ async function runJob({ tuNgay, denNgay, kinds, forms, filters, formats, adjOnly
   const shouldStop = () => stopFlag;
   const profile = await HDDT.getSessionInfo();
   if (!profile.ready) throw new Error('Chưa đăng nhập hoadondientu – hãy đăng nhập rồi bấm ↻');
+  if (profile.mst) {
+    const mstCheck = await chrome.runtime
+      .sendMessage({ type: 'TAXCAP_CHECK_MST', mst: profile.mst, feature: 'hddt' })
+      .catch(() => ({ ok: false, message: 'Không kiểm tra được giới hạn MST.' }));
+    if (!mstCheck?.ok) {
+      throw new Error(mstCheck?.message || 'Mã số thuế này vượt quá giới hạn MST của mã kích hoạt.');
+    }
+  }
   const dir = `${DOWNLOAD_ROOT}/${safeName([profile.mst, profile.company].filter(Boolean).join(' – ')) || 'CongTy'}/${isoOf(tuNgay)}_${isoOf(denNgay)}`;
 
   // 1. Tra cứu danh sách hóa đơn
@@ -269,6 +277,10 @@ async function runJob({ tuNgay, denNgay, kinds, forms, filters, formats, adjOnly
     if (flags) send({ type: 'log', text: `Có ${flags} – xem lý do trong sheet "Kiểm tra rủi ro HĐ"` });
     else if (risk) send({ type: 'log', level: 'ok', text: 'Kiểm tra rủi ro: tất cả hóa đơn hợp lệ' });
     for (const note of book.notes || []) send({ type: 'log', level: 'warn', text: note });
+  }
+
+  if (rows.length > 0 && (saved > 0 || pendingBigExcel)) {
+    chrome.runtime.sendMessage({ type: 'TAXCAP_RECORD_USAGE', feature: 'hddt', amount: 1 }).catch(() => {});
   }
 
   send({
