@@ -16,9 +16,11 @@ async function ensureMstAllowed(rawMst) {
   if (!rawMst) return;
   const res = await chrome.runtime
     .sendMessage({ type: 'TAXCAP_CHECK_MST', mst: rawMst, feature: 'hoso' })
-    .catch(() => ({ ok: false, message: 'Không kiểm tra được giới hạn MST.' }));
+    .catch(() => ({ ok: false, reason: 'ERROR', message: 'Không kiểm tra được giới hạn MST.' }));
   if (!res?.ok) {
-    throw new Error(res?.message || 'Mã số thuế này vượt quá giới hạn MST của mã kích hoạt.');
+    const err = new Error(res?.message || 'Mã số thuế này vượt quá giới hạn MST của mã kích hoạt.');
+    err.code = res?.reason || 'MST_LIMIT';
+    throw err;
   }
 }
 
@@ -104,7 +106,10 @@ async function runDownload({ ids, kinds = KINDS, rows: panelRows, search }, send
     } catch (e) {
       kinds.forEach((k) => status(k, 'error', e.message));
       send({ type: 'log', level: 'error', text: `${row.maGiaoDich}: ${e.message}` });
-      if (/vượt quá giới hạn MST|tối đa \d+ MST|MST_LIMIT/i.test(String(e?.message || ''))) {
+      if (
+        ['MST_LIMIT', 'LOCKED', 'EXPIRED', 'DEVICE_LIMIT', 'DAILY_LIMIT', 'UNACTIVATED'].includes(e?.code) ||
+        /vượt quá giới hạn MST|tối đa \d+ MST|MST_LIMIT/i.test(String(e?.message || ''))
+      ) {
         throw e;
       }
     }

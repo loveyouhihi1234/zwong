@@ -118,6 +118,19 @@ test('buildGoogleAppsScriptCode produces valid JS with 18 columns, per-key cache
     gs.indexOf('function isAuthorizedAdmin_'),
   );
   assert.equal(deactivateBlock.includes('target.deviceIds ='), false, 'handleDeactivate_ must NOT remove deviceIds');
+  assert.equal(gs.includes("setNumberFormat('@')"), true, 'Code.gs must format MST column as plain text to keep leading zeros');
+  assert.equal(gs.includes('schemaVersion: 3'), true, 'Code.gs admin responses must expose schemaVersion: 3');
+
+  // Execute Code.gs helper functions directly in VM to verify numeric leading-zero MST recovery (e.g. Google Sheets converting "0101234567" -> 101234567)
+  const sandbox: Record<string, unknown> = {};
+  vm.runInNewContext(gs, sandbox);
+  const norm = sandbox.normalizeMst_ as (v: unknown) => string;
+  const parseList = sandbox.parseMstList_ as (v: unknown) => string[];
+  assert.equal(norm(101234567), '0101234567');
+  assert.equal(norm(101234567001), '0101234567-001');
+  assert.equal(norm('0101234567-ql'), '0101234567');
+  assert.deepEqual(Array.from(parseList(101234567)), ['0101234567']);
+  assert.deepEqual(Array.from(parseList('0101234567, 0101234567-001')), ['0101234567', '0101234567-001']);
 });
 
 test('SHEET_HEADER_COLUMNS defines all 18 bilingual columns preserving A..L and appending M..R', () => {

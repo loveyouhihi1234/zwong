@@ -486,21 +486,21 @@
         mstList: state.mstList,
       };
     }
-    if (state.maxMst === 0) {
-      return {
-        allowed: true,
-        mst,
-        needsRegister: false,
-        maxMst: 0,
-        mstList: state.mstList,
-      };
-    }
     if (state.mstList.includes(mst)) {
       return {
         allowed: true,
         mst,
         needsRegister: false,
         maxMst: state.maxMst,
+        mstList: state.mstList,
+      };
+    }
+    if (state.maxMst === 0) {
+      return {
+        allowed: true,
+        mst,
+        needsRegister: state.mstList.length < 50,
+        maxMst: 0,
         mstList: state.mstList,
       };
     }

@@ -182,6 +182,33 @@ test('MST normalization and maxMst / mstList rules handle -ql, 13-digit branches
   );
   const ev = lic.evaluateLocalLicense(state, t0 + 11_000);
   assert.equal(ev.unlocked, true, 'MST_LIMIT must not lock the extension key');
+
+  // Unlimited key (maxMst === 0) must still register new MSTs to server so Sheet logs them & picks up admin limit changes immediately
+  const unlimited = lic.applyServerVerifyResult(
+    lic.createEmptyLicenseState(VALID_URL),
+    {
+      ok: true,
+      userName: 'Đại lý Thuế',
+      status: 'ACTIVE',
+      expiresAt: 'FOREVER',
+      maxDevices: 2,
+      deviceCount: 1,
+      maxMst: 0,
+      mstList: ['0101234567'],
+      dailyLimit: 0,
+      usedToday: 0,
+      usedDate: today,
+      totalSolved: 0,
+      serverNowMs: t0,
+    },
+    { licenseKey: 'TC-UNL-0000', licenseApiUrl: VALID_URL, nowMs: t0 },
+  );
+  const existingCheck = lic.checkMstAccess(unlimited, '0101234567') as unknown as { allowed: boolean; needsRegister: boolean };
+  assert.equal(existingCheck.allowed, true);
+  assert.equal(existingCheck.needsRegister, false);
+  const newCheck = lic.checkMstAccess(unlimited, '0309999999') as unknown as { allowed: boolean; needsRegister: boolean };
+  assert.equal(newCheck.allowed, true);
+  assert.equal(newCheck.needsRegister, true);
 });
 
 test('15-minute cache, 3-tab usage counters, and batch sync clear sent deltas accurately', () => {

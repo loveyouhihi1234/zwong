@@ -298,6 +298,17 @@ function invalidateUserCache_(licenseKey) {
 }
 
 function normalizeMst_(raw) {
+  if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+    var intStr = String(Math.trunc(raw));
+    if (intStr.length >= 8 && intStr.length <= 10) {
+      while (intStr.length < 10) intStr = '0' + intStr;
+      return intStr;
+    }
+    if (intStr.length >= 11 && intStr.length <= 13) {
+      while (intStr.length < 13) intStr = '0' + intStr;
+      return intStr.slice(0, 10) + '-' + intStr.slice(10);
+    }
+  }
   var clean = String(raw || '').trim().toUpperCase();
   if (!clean) return '';
   clean = clean.replace(/\\s+/g, '');
@@ -313,6 +324,10 @@ function normalizeMst_(raw) {
 }
 
 function parseMstList_(raw) {
+  if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+    var one = normalizeMst_(raw);
+    return one ? [one] : [];
+  }
   var items = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\\n\\r|]+/);
   var seen = {};
   var out = [];
@@ -365,6 +380,16 @@ function upsertDeviceLabel_(labels, deviceId, deviceLabel) {
   return true;
 }
 
+function formatPlainTextColumns_(sheet) {
+  try {
+    sheet.getRange('A:A').setNumberFormat('@');
+    sheet.getRange('D:D').setNumberFormat('@');
+    sheet.getRange('F:F').setNumberFormat('@');
+    sheet.getRange('I:I').setNumberFormat('@');
+    sheet.getRange('N:N').setNumberFormat('@');
+  } catch (e) {}
+}
+
 function applyHeaderRowStyle_(sheet) {
   var maxCols = sheet.getMaxColumns();
   if (maxCols < HEADERS.length) {
@@ -384,6 +409,7 @@ function applyHeaderRowStyle_(sheet) {
   for (var c = 0; c < COLUMN_WIDTHS.length; c++) {
     sheet.setColumnWidth(c + 1, COLUMN_WIDTHS[c]);
   }
+  formatPlainTextColumns_(sheet);
 }
 
 function ensureUsersSheet_() {
@@ -398,8 +424,17 @@ function ensureUsersSheet_() {
   }
   if (sheet.getLastRow() === 0) {
     applyHeaderRowStyle_(sheet);
+  } else if (!String(sheet.getRange(1, 13).getValue() || '').trim()) {
+    // Tự động nâng cấp dòng tiêu đề cột M -> R khi nối từ Sheet 12 cột cũ, không chạm dữ liệu khách
+    applyHeaderRowStyle_(sheet);
   }
   return sheet;
+}
+
+function writeUserRow_(sheet, rowIndex, user) {
+  // Ép cột N (mstList) sang định dạng Văn bản thuần '@' trước khi ghi để KHÔNG mất số 0 đầu của MST (VD: 0101234567)
+  sheet.getRange(rowIndex, 14).setNumberFormat('@');
+  sheet.getRange(rowIndex, 1, 1, HEADERS.length).setValues([userToRow_(user)]);
 }
 
 function rowToUser_(row, rowIndex) {
@@ -670,7 +705,7 @@ function handleVerify_(body) {
       if (target.maxMst > 0 && target.mstList.length >= target.maxMst) {
         if (dirty) {
           var sheetBeforeMst = ensureUsersSheet_();
-          sheetBeforeMst.getRange(target.rowIndex, 1, 1, HEADERS.length).setValues([userToRow_(target)]);
+          writeUserRow_(sheetBeforeMst, target.rowIndex, target);
           saveUserToCache_(target);
         }
         return jsonOut_(buildUserPayload_(target, today, {
@@ -705,7 +740,7 @@ function handleVerify_(body) {
 
     if (dirty) {
       var sheet = ensureUsersSheet_();
-      sheet.getRange(target.rowIndex, 1, 1, HEADERS.length).setValues([userToRow_(target)]);
+      writeUserRow_(sheet, target.rowIndex, target);
       saveUserToCache_(target);
     }
 
@@ -755,7 +790,7 @@ function handleDeactivate_(body) {
     target.lastUsedAt = getVnNowStr_();
 
     var sheet = ensureUsersSheet_();
-    sheet.getRange(target.rowIndex, 1, 1, HEADERS.length).setValues([userToRow_(target)]);
+    writeUserRow_(sheet, target.rowIndex, target);
     saveUserToCache_(target);
     return jsonOut_({ ok: true, serverNowMs: Date.now() });
   } finally {
@@ -771,7 +806,7 @@ function isAuthorizedAdmin_(body) {
 
 function handleAdminList_() {
   var users = loadAllUsers_();
-  return jsonOut_({ ok: true, users: users, today: getVnToday_(), serverNowMs: Date.now() });
+  return jsonOut_({ ok: true, schemaVersion: 3, users: users, today: getVnToday_(), serverNowMs: Date.now() });
 }
 
 function handleAdminCreate_(body) {
@@ -807,9 +842,10 @@ function handleAdminCreate_(body) {
       hddtCount: 0,
       hosoCount: 0
     };
-    sheet.appendRow(userToRow_(newUser));
+    var nextRow = Math.max(2, sheet.getLastRow() + 1);
+    writeUserRow_(sheet, nextRow, newUser);
     invalidateUserCache_(key);
-    return jsonOut_({ ok: true, user: newUser, serverNowMs: Date.now() });
+    return jsonOut_({ ok: true, schemaVersion: 3, user: newUser, serverNowMs: Date.now() });
   } finally {
     lock.releaseLock();
   }
@@ -841,9 +877,9 @@ function handleAdminUpdate_(body) {
     }
 
     var sheet = ensureUsersSheet_();
-    sheet.getRange(target.rowIndex, 1, 1, HEADERS.length).setValues([userToRow_(target)]);
+    writeUserRow_(sheet, target.rowIndex, target);
     invalidateUserCache_(key);
-    return jsonOut_({ ok: true, user: target, serverNowMs: Date.now() });
+    return jsonOut_({ ok: true, schemaVersion: 3, user: target, serverNowMs: Date.now() });
   } finally {
     lock.releaseLock();
   }

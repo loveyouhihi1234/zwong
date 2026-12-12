@@ -67,6 +67,7 @@ export const UsersAdminPanel: React.FC = () => {
 
   const [users, setUsers] = useState<SheetUserRecord[]>([]);
   const [connected, setConnected] = useState<boolean>(false);
+  const [legacyScriptWarning, setLegacyScriptWarning] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [actionBusyKey, setActionBusyKey] = useState<string>('');
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string>('');
@@ -123,6 +124,7 @@ export const UsersAdminPanel: React.FC = () => {
     setAdminSecret('');
     setUsers([]);
     setConnected(false);
+    setLegacyScriptWarning(false);
     setShowSetupGuide(true);
     localStorage.removeItem(SHEETS_URL_STORAGE_KEY);
     localStorage.removeItem(LEGACY_SHEETS_URL_STORAGE_KEY);
@@ -135,7 +137,7 @@ export const UsersAdminPanel: React.FC = () => {
   };
 
   const fetchUsers = useCallback(
-    async (explicitUrl?: string, explicitSecret?: string) => {
+    async (explicitUrl?: string, explicitSecret?: string, preserveFeedback = false) => {
       const url = (explicitUrl ?? scriptUrl).trim();
       const secret = (explicitSecret ?? adminSecret).trim();
       if (!url || !secret) {
@@ -151,26 +153,30 @@ export const UsersAdminPanel: React.FC = () => {
       }
 
       setLoading(true);
-      setFeedback(null);
+      if (!preserveFeedback) setFeedback(null);
       try {
-        const res = await callSheetsApi<{ users?: Partial<SheetUserRecord>[] }>(url, {
+        const res = await callSheetsApi<{ users?: Partial<SheetUserRecord>[]; schemaVersion?: number }>(url, {
           action: 'admin_list',
           adminSecret: secret,
         });
         if (!res.ok) {
           setConnected(false);
+          setLegacyScriptWarning(false);
           setFeedback({ type: 'err', text: res.message || 'Không xác thực được quyền Admin.' });
           return;
         }
         const normalized = Array.isArray(res.users)
           ? res.users.map((row) => normalizeSheetUserRecord(row))
           : [];
+        const isLegacy = Number(res.schemaVersion || 0) < 3;
         setUsers(normalized);
         setConnected(true);
+        setLegacyScriptWarning(isLegacy);
         localStorage.setItem(SHEETS_URL_STORAGE_KEY, url);
-        setShowSetupGuide(false);
+        if (!isLegacy) setShowSetupGuide(false);
       } catch (err) {
         setConnected(false);
+        setLegacyScriptWarning(false);
         setFeedback({
           type: 'err',
           text: err instanceof Error ? err.message : 'Lỗi kết nối Google Apps Script.',
@@ -273,7 +279,7 @@ export const UsersAdminPanel: React.FC = () => {
       setNewKey(generateLicenseKey());
       setNewName('');
       setNewNote('');
-      await fetchUsers();
+      await fetchUsers(undefined, undefined, true);
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Lỗi tạo mã.' });
     } finally {
@@ -296,7 +302,7 @@ export const UsersAdminPanel: React.FC = () => {
     setActionBusyKey(user.licenseKey);
     setFeedback(null);
     try {
-      const res = await callSheetsApi(scriptUrl, {
+      const res = await callSheetsApi<{ schemaVersion?: number }>(scriptUrl, {
         action: 'admin_update',
         adminSecret,
         licenseKey: user.licenseKey,
@@ -306,9 +312,22 @@ export const UsersAdminPanel: React.FC = () => {
         setFeedback({ type: 'err', text: res.message || 'Không cập nhật được.' });
         return;
       }
+      const touchesMst =
+        patch.maxMst !== undefined || patch.mstList !== undefined || Boolean(patch.resetMst);
+      if (touchesMst && Number(res.schemaVersion || 0) < 3) {
+        setLegacyScriptWarning(true);
+        setShowSetupGuide(true);
+        setFeedback({
+          type: 'err',
+          text: 'Google Apps Script vẫn đang chạy bản 12 cột cũ nên chưa lưu được giới hạn MST. Hãy bấm "Sao chép Code.gs" mới dán đè vào Apps Script và chọn Triển khai → Quản lý các bản triển khai → Chỉnh sửa → Phiên bản mới.',
+        });
+        setEditingMstKey('');
+        await fetchUsers(undefined, undefined, true);
+        return;
+      }
       setFeedback({ type: 'ok', text: `${user.licenseKey}: ${successLabel}` });
       setEditingMstKey('');
-      await fetchUsers();
+      await fetchUsers(undefined, undefined, true);
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Lỗi cập nhật.' });
     } finally {
@@ -349,7 +368,7 @@ export const UsersAdminPanel: React.FC = () => {
         return;
       }
       setFeedback({ type: 'ok', text: `Đã xóa mã ${licenseKey}.` });
-      await fetchUsers();
+      await fetchUsers(undefined, undefined, true);
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Lỗi xóa tài khoản.' });
     } finally {
@@ -447,6 +466,21 @@ export const UsersAdminPanel: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {connected && legacyScriptWarning && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+            <span>
+              <strong>Apps Script đang chạy bản 12 cột cũ:</strong> Tính năng <strong>Giới hạn MST</strong>, cấu hình phần cứng và đếm 3 tab chỉ hoạt động sau khi dán đè <code className="font-mono">Code.gs</code> 18 cột mới và chọn <strong>Triển khai → Quản lý các bản triển khai → Chỉnh sửa → Phiên bản mới</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowSetupGuide(true)}
+              className="whitespace-nowrap rounded-md bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+            >
+              Mở Code.gs 18 cột
+            </button>
+          </div>
+        )}
 
         {feedback && (
           <div

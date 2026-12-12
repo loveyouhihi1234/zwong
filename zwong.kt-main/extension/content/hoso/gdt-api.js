@@ -53,6 +53,7 @@
   // Trang tra cứu đã parse (document hiện tại hoặc bản fetch). null = chưa đăng nhập.
   let pageDoc = null;
   let cachedSessionMst = null;
+  let cachedSessionCompany = null;
 
   function cleanMstCandidate(raw) {
     const cleaned = String(raw || '')
@@ -131,6 +132,11 @@
   async function getSessionInfo({ refresh = false } = {}) {
     const doc = await loadSearchPage(refresh).catch(() => null);
     const company = text($(SEL.companyName)) || (doc && text($(SEL.companyName, doc))) || null;
+    if (!doc || (company && cachedSessionCompany && company !== cachedSessionCompany)) {
+      cachedSessionMst = null;
+    }
+    if (company) cachedSessionCompany = company;
+    else if (!doc) cachedSessionCompany = null;
     const mst = extractMstFromDoc(document) || extractMstFromDoc(doc) || cachedSessionMst || null;
     if (mst) cachedSessionMst = mst;
     return { company, mst, url: location.href, ready: !!doc, toKhai: getToKhaiOptions(doc) };
